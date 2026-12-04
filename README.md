@@ -5,7 +5,7 @@ Lispy **CLOS** date/time protocol for [cl-stack](https://github.com/egao1980/cl-
 | System | Nick | Role |
 |--------|------|------|
 | `datetime-protocol` | `stack-datetime` | `instant`/`duration`/`period`/`date`/`moment`/`zoned-moment`, chronology, clock, time zone, ISO 8601/RFC 3339/RFC 7231, `parse-time-range` |
-| `datetime-protocol/calendars` | — | Easter, Hebrew, Islamic, Solar Hijri (Persian); solar astronomy; Chinese lunisolar; Jewish/Muslim sunrise–sunset ritual times |
+| `datetime-protocol/calendars` | — | Easter, Hebrew, Islamic, Solar Hijri (Persian), Ethiopian; solar and lunar astronomy; Chinese lunisolar; Jewish/Muslim sunrise–sunset ritual times |
 
 **Not here:** IANA zone data itself → [`cl-stack-tzdata`](https://github.com/egao1980/cl-stack-tzdata) (soft dependency, loaded automatically when present).
 
@@ -106,6 +106,17 @@ Twelve months of 30 days and Pagume of 5 days, 6 when the Ethiopian year mod 4 i
 ```
 
 Gold: every 1 Meskerem 1900–2100 EC, chained from the rule and anchored at the dates the Ethiopian News Agency reported for 2016 and 2017 EC (`data/tests/ethiopic-gold.sexp`, `uv run --no-project --with convertdate==2.4.0 python -I scripts/generate_ethiopic_gold.py`; convertdate's Coptic calendar as a secondary check).
+
+### Moon's longitude
+
+`lunar-longitude` gives the Moon's apparent geocentric ecliptic longitude in degrees at a UT moment (RD + fraction, like `solar-longitude`): Meeus, *Astronomical Algorithms* ch. 47, all of table 47.A, ΔT from `ephemeris-correction`, plus `nutation-in-longitude` (Meeus ch. 22, four terms). It is good to about 10″, enough to place the Moon in a nakshatra (13°20′) or a tithi (12° of elongation).
+
+```lisp
+(lunar-longitude (+ (date-rd (make-date 2024 1 25)) 1/24))  ; => 116.6156… (DE421: 116.6151)
+(nutation-in-longitude (float (date-rd (make-date 1992 4 12)) 0d0))  ; => 0.0046…
+```
+
+Tests: Meeus example 47.a (1992-04-12 0h TD) and seven JPL DE421 values 1900–2050 (Skyfield), within 0.01°.
 
 Conversion / festival gold (CPython, dateutil, pyluach, Kuwaiti JDN, 内閣府, HKO, IANA): `data/tests/chrono-gold.sexp`. Refresh: `uv run scripts/generate_chrono_gold.py`. See [`data/tests/CHRONO.md`](data/tests/CHRONO.md).
 

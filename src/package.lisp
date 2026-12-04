@@ -262,6 +262,8 @@
    #:solar-longitude-after
    #:solar-longitude-date
    #:solar-declination
+   #:lunar-longitude
+   #:nutation-in-longitude
    #:equation-of-time
    #:spring-equinox-date
    #:autumn-equinox-date
