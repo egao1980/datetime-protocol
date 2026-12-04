@@ -4,7 +4,8 @@
 ;;;;
 ;;;; Independent reimplementation of Jean Meeus formulae (Astronomical
 ;;;; Algorithms, 2nd ed.): solar longitude (ch. 25), equation of time,
-;;;; new moons (ch. 49), sunrise/sunset via solar declination + hour angle.
+;;;; new moons (ch. 49), Moon's longitude (ch. 47), sunrise/sunset via solar
+;;;; declination + hour angle.
 ;;;;
 ;;;; Moments are Rata Die + fraction (UT). RD 1 = proleptic Gregorian
 ;;;; 0001-01-01; J2000.0 noon UT = 730120.5.
@@ -468,3 +469,71 @@ eating/drinking/marital relations are forbidden on [FAJR, MAGHRIB]."
     (loop for k from (+ n 1) downto (- n 2)
           for tee = (nth-new-moon k)
           when (< tee moment) return tee)))
+
+;;; --- Moon's longitude (Meeus ch. 47) ----------------------------------------
+
+(defun nutation-in-longitude (moment)
+  "Nutation in longitude Δψ (degrees) at UT MOMENT: the four largest terms of
+Meeus AA ch. 22 (within 0.5″)."
+  (let* ((c (julian-centuries (dynamical-from-universal moment)))
+         (omega (%poly c (list 125.04452d0 -1934.136261d0 0.0020708d0
+                               (/ 1d0 450000d0))))
+         (sun (%poly c '(280.4665d0 36000.7698d0)))
+         (moon (%poly c '(218.3165d0 481267.8813d0))))
+    (/ (+ (* -17.20d0 (%deg-sin omega))
+          (* -1.32d0 (%deg-sin (* 2 sun)))
+          (* -0.23d0 (%deg-sin (* 2 moon)))
+          (* 0.21d0 (%deg-sin (* 2 omega))))
+       3600d0)))
+
+(defparameter *lunar-longitude-terms*
+  #((0 0 1 0 6288774) (2 0 -1 0 1274027) (2 0 0 0 658314) (0 0 2 0 213618)
+    (0 1 0 0 -185116) (0 0 0 2 -114332) (2 0 -2 0 58793) (2 -1 -1 0 57066)
+    (2 0 1 0 53322) (2 -1 0 0 45758) (0 1 -1 0 -40923) (1 0 0 0 -34720)
+    (0 1 1 0 -30383) (2 0 0 -2 15327) (0 0 1 2 -12528) (0 0 1 -2 10980)
+    (4 0 -1 0 10675) (0 0 3 0 10034) (4 0 -2 0 8548) (2 1 -1 0 -7888)
+    (2 1 0 0 -6766) (1 0 -1 0 -5163) (1 1 0 0 4987) (2 -1 1 0 4036)
+    (2 0 2 0 3994) (4 0 0 0 3861) (2 0 -3 0 3665) (0 1 -2 0 -2689)
+    (2 0 -1 2 -2602) (2 -1 -2 0 2390) (1 0 1 0 -2348) (2 -2 0 0 2236)
+    (0 1 2 0 -2120) (0 2 0 0 -2069) (2 -2 -1 0 2048) (2 0 1 -2 -1773)
+    (2 0 0 2 -1595) (4 -1 -1 0 1215) (0 0 2 2 -1110) (3 0 -1 0 -892)
+    (2 1 1 0 -810) (4 -1 -2 0 759) (0 2 -1 0 -713) (2 2 -1 0 -700)
+    (2 1 -2 0 691) (2 -1 0 -2 596) (4 0 1 0 549) (0 0 4 0 537)
+    (4 -1 0 0 520) (1 0 -2 0 -487) (2 1 0 -2 -399) (0 0 2 -2 -381)
+    (1 1 1 0 351) (3 0 -2 0 -340) (4 0 -3 0 330) (2 -1 2 0 327)
+    (0 2 1 0 -323) (1 1 -1 0 299) (2 0 3 0 294))
+  "Periodic terms of the Moon's longitude, Meeus AA table 47.A: multiples of
+D M M′ F and the sine coefficient in 10⁻⁶ degrees. (The table's last row,
+2 0 −1 −2, has no longitude term.)")
+
+(defun %geometric-lunar-longitude (tee)
+  "Moon's mean-equinox geocentric longitude (degrees) at TT moment TEE, Meeus
+AA ch. 47 without nutation."
+  (let* ((c (julian-centuries tee))
+         (l1 (%poly c (list 218.3164477d0 481267.88123421d0 -0.0015786d0
+                            (/ 1d0 538841d0) (/ -1d0 65194000d0))))
+         (d (%poly c (list 297.8501921d0 445267.1114034d0 -0.0018819d0
+                           (/ 1d0 545868d0) (/ -1d0 113065000d0))))
+         (m (%poly c (list 357.5291092d0 35999.0502909d0 -0.0001536d0
+                           (/ 1d0 24490000d0))))
+         (m1 (%poly c (list 134.9633964d0 477198.8675055d0 0.0087414d0
+                            (/ 1d0 69699d0) (/ -1d0 14712000d0))))
+         (f (%poly c (list 93.2720950d0 483202.0175233d0 -0.0036539d0
+                           (/ -1d0 3526000d0) (/ 1d0 863310000d0))))
+         (e (%poly c '(1d0 -0.002516d0 -0.0000074d0)))
+         (a1 (%poly c '(119.75d0 131.849d0)))
+         (a2 (%poly c '(53.09d0 479264.290d0)))
+         (sum (+ (loop for (cd cm cm1 cf coeff) across *lunar-longitude-terms*
+                       sum (* coeff (expt e (abs cm))
+                              (%deg-sin (+ (* cd d) (* cm m) (* cm1 m1) (* cf f)))))
+                 (* 3958 (%deg-sin a1))
+                 (* 1962 (%deg-sin (- l1 f)))
+                 (* 318 (%deg-sin a2)))))
+    (%deg-mod (+ l1 (/ sum 1d6)))))
+
+(defun lunar-longitude (moment)
+  "Apparent geocentric ecliptic longitude of the Moon at UT MOMENT (degrees),
+Meeus AA ch. 47 (all of table 47.A) plus NUTATION-IN-LONGITUDE: within about
+10″ of the full ELP-2000/82 theory."
+  (%deg-mod (+ (%geometric-lunar-longitude (dynamical-from-universal moment))
+               (nutation-in-longitude moment))))
