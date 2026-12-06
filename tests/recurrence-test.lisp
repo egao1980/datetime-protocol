@@ -319,3 +319,8 @@
                (occurrences (make-annual-date 2 29) :from (%d 2025 1 1) :count 2)))
   (ok (%dates= (list (%d 2104 2 29))
                (occurrences (make-annual-date 2 29) :from (%d 2097 1 1) :count 1))))
+
+(deftest never-matching-count-rule-terminates
+  (let ((s (yearly :on '(:month 2 :day 29) :every 4 :count 3 :from (%d 2025 2 28))))
+    (ok (null (occurrences s)) "silence cap")
+    (ok (null (occurrences s :to (%d 2030 1 1))) "stops at :to despite rule COUNT")))
