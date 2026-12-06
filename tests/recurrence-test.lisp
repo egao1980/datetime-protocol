@@ -255,3 +255,67 @@
   (ok (value= (%d 2024 1 1)
               (next-occurrence (event-schedule t :new-year)
                                (%d 2024 1 1) :inclusive t))))
+
+;;; --- #16: NEXT-OCCURRENCE past 400 days (gold: python-dateutil rrule.after) --
+
+(deftest next-occurrence-multi-year
+  (testing "biennial"
+    (let ((s (yearly :every 2 :from (%d 2024 1 1))))
+      (ok (value= (%d 2026 1 1) (next-occurrence s (%d 2024 1 1))))))
+  (testing "monthly every 18, day 31"
+    (let ((s (monthly :on 31 :every 18 :from (%d 2024 1 31))))
+      (ok (value= (%d 2025 7 31) (next-occurrence s (%d 2024 2 1))))))
+  (testing "weekly every 60"
+    (let ((s (weekly :on :monday :every 60 :from (%d 2024 1 1))))
+      (ok (value= (%d 2025 2 24) (next-occurrence s (%d 2024 1 1)))))))
+
+(deftest next-occurrence-leap-day
+  (let ((s (yearly :on '(:month 2 :day 29) :from (%d 2024 2 29)))
+        (s2096 (yearly :on '(:month 2 :day 29) :from (%d 2096 2 29))))
+    (ok (value= (%d 2028 2 29) (next-occurrence s (%d 2024 3 1))))
+    (ok (value= (%d 2104 2 29) (next-occurrence s2096 (%d 2096 3 1))) "2100 is not leap")))
+
+(deftest next-occurrence-exhausted-and-empty
+  (ok (null (next-occurrence (yearly :every 2 :count 2 :from (%d 2024 1 1)) (%d 2026 1 1)))
+      "COUNT exhausted")
+  (ok (null (next-occurrence (yearly :every 2 :until (%d 2027 1 1) :from (%d 2024 1 1))
+                             (%d 2026 1 1)))
+      "past UNTIL")
+  (ok (null (next-occurrence (yearly :on '(:month 2 :day 29) :every 4 :from (%d 2025 2 28))
+                             (%d 2025 1 1)))
+      "never matches: terminates with NIL"))
+
+(deftest next-occurrence-wrappers-past-400-days
+  (let ((biennial (yearly :every 2 :from (%d 2024 1 1))))
+    (ok (value= (%d 2026 1 1) (next-occurrence (date-set (%d 2024 1 1) (%d 2026 1 1)) (%d 2024 1 1))))
+    (ok (value= (%d 2025 12 31) (next-occurrence (offset-schedule biennial -1) (%d 2024 1 1))))
+    (ok (value= (%d 2026 1 1) (next-occurrence (schedule-union biennial) (%d 2024 1 1))))))
+
+;;; --- #17: count-bounded union / except (gold: python-dateutil rruleset) ---
+
+(deftest union-count-without-to
+  (testing "duplicate dates count once"
+    (let ((u (schedule-union (daily :from (%d 2024 1 1)) (daily :from (%d 2024 1 1)))))
+      (ok (%dates= (list (%d 2024 1 1) (%d 2024 1 2)) (occurrences u :count 2)))))
+  (testing "exclusions remove the first candidates"
+    (let ((e (schedule-except (daily :from (%d 2024 1 1))
+                              (date-set (%d 2024 1 1) (%d 2024 1 2)))))
+      (ok (%dates= (list (%d 2024 1 3) (%d 2024 1 4)) (occurrences e :count 2)))))
+  (testing "mixed intervals merge in order"
+    (let ((u (schedule-union (yearly :every 2 :from (%d 2024 1 1))
+                             (monthly :on 15 :every 5 :from (%d 2024 1 15)))))
+      (ok (%dates= (list (%d 2024 1 1) (%d 2024 1 15) (%d 2024 6 15) (%d 2024 11 15))
+                   (occurrences u :count 4)))))
+  (testing ":from and :count"
+    (let ((u (schedule-union (daily :from (%d 2024 1 1)) (daily :from (%d 2024 1 1)))))
+      (ok (%dates= (list (%d 2024 3 1) (%d 2024 3 2)) (occurrences u :from (%d 2024 3 1) :count 2)))))
+  (testing "everything excluded: terminates"
+    (ok (null (occurrences (schedule-except (yearly :every 2 :count 3 :from (%d 2024 1 1))
+                                            (yearly :from (%d 2024 1 1)))
+                           :count 1)))))
+
+(deftest annual-date-leap-day-count
+  (ok (%dates= (list (%d 2028 2 29) (%d 2032 2 29))
+               (occurrences (make-annual-date 2 29) :from (%d 2025 1 1) :count 2)))
+  (ok (%dates= (list (%d 2104 2 29))
+               (occurrences (make-annual-date 2 29) :from (%d 2097 1 1) :count 1))))

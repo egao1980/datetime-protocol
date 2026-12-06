@@ -124,6 +124,8 @@ Conversion / festival gold (CPython, dateutil, pyluach, Kuwaiti JDN, 内閣府, 
 
 Date-level `schedule` protocol: `occurrence-p`, `map-occurrences` (half-open `[from, to)`), `next-occurrence`, `previous-occurrence`. RFC 5545 RECUR is interchange (`parse-rrule` / `print-rrule`), not the DX. HOURLY / BYHOUR / BYYEARDAY / BYWEEKNO signal `unsupported-recurrence`. COUNT xor UNTIL. `FREQ=YEARLY;BYDAY=2FR` is the 2nd Friday of the **year** ([errata 3779](https://www.rfc-editor.org/errata/eid3779)).
 
+`next-occurrence` on a recurrence walks the rule to its COUNT / UNTIL (no fixed window); a rule silent for INTERVAL × 400 years returns NIL. `schedule-union` / `schedule-except` take `:count` without `:to`: dates merge in order, duplicates count once, excluded dates are skipped.
+
 ```lisp
 (weekly :on '(:monday :wednesday) :every 2 :from d0)
 (monthly :on '(:nth -1 :friday) :from d0 :count 12)

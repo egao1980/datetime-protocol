@@ -83,6 +83,15 @@ or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE."))
                        :count 1)
     nil))
 
+(defun %next-by-count (s after inclusive)
+  "First occurrence via MAP-OCCURRENCES :COUNT 1 and no :TO. Only for schedules
+whose walk ends by itself (rule COUNT / UNTIL, finite set, silence cap)."
+  (let ((from (%as-date after)))
+    (unless inclusive (setf from (date-from-rd (cl:1+ (date-rd from)))))
+    (map-occurrences (lambda (x) (return-from %next-by-count x))
+                     s :from from :count 1)
+    nil))
+
 (defmethod previous-occurrence ((s schedule) before &key inclusive)
   (let* ((last nil)
          (origin (schedule-origin s))
@@ -406,28 +415,37 @@ Islamic fajr/isha accept :angle."))
                  (:yearly (%year-candidates r (date-year date))))))
          (some (lambda (d) (value= d date)) cands))))
 
+(defconstant +gregorian-cycle-days+ 146097
+  "400 Gregorian years = 4800 months = 20871 weeks. Every date-level rule
+repeats after INTERVAL cycles, so a rule silent that long never fires again.")
+
 (defun %walk-emit (fn rec date from-rd to-rd rule-left query-left)
-  "COUNT on the rule is from START. Query COUNT is the window. Values: remaining pair + stop."
+  "COUNT on the rule is from START. Query COUNT is the window.
+Values: remaining pair, stop, and DATE's RD when it is an occurrence."
   (unless (%in-until-p rec date)
-    (return-from %walk-emit (values rule-left query-left nil)))
+    (return-from %walk-emit (values rule-left query-left nil nil)))
   (let ((rd (date-rd date))
         (origin-rd (and (recurrence-start rec) (date-rd (recurrence-start rec)))))
     (when (and origin-rd (cl:< rd origin-rd))
-      (return-from %walk-emit (values rule-left query-left nil)))
+      (return-from %walk-emit (values rule-left query-left nil nil)))
     (when rule-left (cl:decf rule-left))
     (when (and (cl:>= rd from-rd) (or (null to-rd) (cl:< rd to-rd)))
       (funcall fn date)
       (when query-left (cl:decf query-left)))
     (values rule-left query-left
             (or (and rule-left (cl:zerop rule-left))
-                (and query-left (cl:zerop query-left))))))
+                (and query-left (cl:zerop query-left)))
+            rd)))
 
 (defun %walk-list (fn rec dates from-rd to-rd rule-left query-left)
-  (dolist (d dates (values rule-left query-left nil))
-    (multiple-value-bind (rl ql stop)
-        (%walk-emit fn rec d from-rd to-rd rule-left query-left)
-      (setf rule-left rl query-left ql)
-      (when stop (return (values rl ql t))))))
+  "Values: remaining pair, stop, RD of the last occurrence seen (or NIL)."
+  (let ((hit nil))
+    (dolist (d dates (values rule-left query-left nil hit))
+      (multiple-value-bind (rl ql stop rd)
+          (%walk-emit fn rec d from-rd to-rd rule-left query-left)
+        (setf rule-left rl query-left ql)
+        (when rd (setf hit rd))
+        (when stop (return (values rl ql t hit)))))))
 
 (defmethod map-occurrences (function (r recurrence) &key from to count)
   (let ((start (or (recurrence-start r) from)))
@@ -444,55 +462,54 @@ Islamic fajr/isha accept :angle."))
                                    (if (cl:< (date-rd from) (date-rd start)) start from)
                                    start)))
              (to-rd (and to (date-rd to)))
+             (until-rd (and (recurrence-until r) (date-rd (recurrence-until r))))
              (rule-left (recurrence-count r))
              (query-left count*)
              (interval (recurrence-interval r))
+             ;; No occurrence for a whole period ⇒ none ever again.
+             (silence (cl:* interval +gregorian-cycle-days+))
+             (last-hit (date-rd start))
              (stop nil))
-        (ecase (recurrence-freq r)
-          (:daily
-           (loop for rd from (date-rd start) by interval
-                 until (or stop
-                           (and to-rd (cl:>= rd to-rd) (null rule-left))
-                           (and (recurrence-until r)
-                                (cl:> rd (date-rd (recurrence-until r)))))
-                 do (multiple-value-setq (rule-left query-left stop)
-                      (%walk-list function r (%daily-candidates r rd)
-                                  from-rd to-rd rule-left query-left))))
-          (:weekly
-           (let ((ws0 (week-start-rd start (recurrence-week-start r))))
-             (loop for week from 0
-                   for week-rd = (cl:+ ws0 (cl:* week 7 interval))
-                   until (or stop
-                             (and to-rd (cl:>= week-rd to-rd) (null rule-left))
-                             (and (recurrence-until r)
-                                  (cl:> week-rd (date-rd (recurrence-until r)))))
-                   do (multiple-value-setq (rule-left query-left stop)
-                        (%walk-list function r (%weekly-candidates r week-rd)
-                                    from-rd to-rd rule-left query-left)))))
-          (:monthly
-           (let ((sy (date-year start)) (sm (date-month start)))
-             (loop for i from 0
-                   for ym = (cl:+ (cl:* sy 12) sm -1 (cl:* i interval))
-                   for year = (floor ym 12)
-                   for month = (cl:1+ (mod ym 12))
-                   for first-rd = (fixed-from-date +gregorian+ year month 1)
-                   until (or stop
-                             (and to-rd (cl:>= first-rd to-rd) (null rule-left))
-                             (and (recurrence-until r)
-                                  (cl:> first-rd (date-rd (recurrence-until r)))))
-                   do (multiple-value-setq (rule-left query-left stop)
-                        (%walk-list function r (%month-candidates r year month)
-                                    from-rd to-rd rule-left query-left)))))
-          (:yearly
-           (loop for year from (date-year start) by interval
-                 for first-rd = (fixed-from-date +gregorian+ year 1 1)
-                 until (or stop
-                           (and to-rd (cl:>= first-rd to-rd) (null rule-left))
-                           (and (recurrence-until r)
-                                (cl:> first-rd (date-rd (recurrence-until r)))))
-                 do (multiple-value-setq (rule-left query-left stop)
-                      (%walk-list function r (%year-candidates r year)
-                                  from-rd to-rd rule-left query-left)))))))))
+        (flet ((done-p (period-rd)
+                 ;; Past TO nothing more can land in the window, rule COUNT or not.
+                 (or stop
+                     (and to-rd (cl:>= period-rd to-rd))
+                     (and until-rd (cl:> period-rd until-rd))
+                     (cl:> period-rd (cl:+ last-hit silence))))
+               (walk (dates)
+                 (multiple-value-bind (rl ql st hit)
+                     (%walk-list function r dates from-rd to-rd rule-left query-left)
+                   (setf rule-left rl query-left ql stop st)
+                   (when hit (setf last-hit hit)))))
+          (ecase (recurrence-freq r)
+            (:daily
+             (loop for rd from (date-rd start) by interval
+                   until (done-p rd)
+                   do (walk (%daily-candidates r rd))))
+            (:weekly
+             (let ((ws0 (week-start-rd start (recurrence-week-start r))))
+               (loop for week from 0
+                     for week-rd = (cl:+ ws0 (cl:* week 7 interval))
+                     until (done-p week-rd)
+                     do (walk (%weekly-candidates r week-rd)))))
+            (:monthly
+             (let ((sy (date-year start)) (sm (date-month start)))
+               (loop for i from 0
+                     for ym = (cl:+ (cl:* sy 12) sm -1 (cl:* i interval))
+                     for year = (floor ym 12)
+                     for month = (cl:1+ (mod ym 12))
+                     for first-rd = (fixed-from-date +gregorian+ year month 1)
+                     until (done-p first-rd)
+                     do (walk (%month-candidates r year month)))))
+            (:yearly
+             (loop for year from (date-year start) by interval
+                   for first-rd = (fixed-from-date +gregorian+ year 1 1)
+                   until (done-p first-rd)
+                   do (walk (%year-candidates r year))))))))))
+
+(defmethod next-occurrence ((r recurrence) after &key inclusive)
+  "Walks the rule itself: COUNT, UNTIL and INTERVAL end the search, not a fixed window."
+  (%next-by-count r after inclusive))
 
 ;;; constructors
 
@@ -602,6 +619,8 @@ Islamic fajr/isha accept :angle."))
                    (or (null to-rd) (cl:< rd to-rd)))
           (funcall function d) (cl:incf n)
           (when (and count (cl:>= n count)) (return)))))))
+(defmethod next-occurrence ((s date-set) after &key inclusive)
+  (%next-by-count s after inclusive))
 
 (defclass compound-schedule (schedule)
   ((include :initarg :include :reader compound-include :initform '())
@@ -624,20 +643,50 @@ Islamic fajr/isha accept :angle."))
   (and (some (lambda (inc) (occurrence-p inc date)) (compound-include s))
        (not (some (lambda (ex) (occurrence-p ex date)) (compound-exclude s)))))
 
+(defun %compound-window (function s from to count seen)
+  "Emit S's occurrences in [FROM, TO), at most COUNT. Children get the TO bound.
+Values: number emitted, RD of the last one (or NIL)."
+  (let ((raw '()) (n 0) (last nil))
+    (dolist (inc (compound-include s))
+      (map-occurrences (lambda (d) (push d raw)) inc :from from :to to :count nil))
+    (dolist (x (stable-sort (nreverse raw) #'cl:< :key (lambda (x) (date-rd (occurrence-date x))))
+               (values n last))
+      (let ((d (occurrence-date x)))
+        (unless (or (gethash (date-rd d) seen)
+                    (some (lambda (ex) (occurrence-p ex d)) (compound-exclude s)))
+          (setf (gethash (date-rd d) seen) t
+                last (date-rd d))
+          (funcall function x) (cl:incf n)
+          (when (and count (cl:>= n count)) (return (values n last))))))))
+
 (defmethod map-occurrences (function (s compound-schedule) &key from to count)
   (multiple-value-bind (to* count*)
       (%ensure-bound s to count nil nil)
-    (let ((raw '()) (seen (make-hash-table :test #'eql)))
-      (dolist (inc (compound-include s))
-        (map-occurrences (lambda (d) (push d raw)) inc :from from :to to* :count nil))
-      (let ((n 0))
-        (dolist (x (sort raw #'cl:< :key (lambda (x) (date-rd (occurrence-date x)))))
-          (let ((d (occurrence-date x)))
-            (unless (or (gethash (date-rd d) seen)
-                        (some (lambda (ex) (occurrence-p ex d)) (compound-exclude s)))
-              (setf (gethash (date-rd d) seen) t)
-              (funcall function x) (cl:incf n)
-              (when (and count* (cl:>= n count*)) (return)))))))))
+    (let ((seen (make-hash-table :test #'eql)))
+      (if to*
+          (%compound-window function s from to* count* seen)
+          ;; COUNT only: growing windows from FROM until COUNT distinct,
+          ;; non-excluded dates, or a 400-year stretch with none.
+          (let ((start (or from (schedule-origin s))))
+            (unless start
+              (error 'unbounded-schedule :schedule s
+                     :message "compound schedule needs :from (no included schedule has an origin)"))
+            (loop with n = 0
+                  with lo = (date-rd start)
+                  with last = lo
+                  for width = 366 then (min (cl:* 2 width) 36524)
+                  for hi = (cl:+ lo width)
+                  do (multiple-value-bind (k rd)
+                         (%compound-window function s (date-from-rd lo) (date-from-rd hi)
+                                           (cl:- count* n) seen)
+                       (cl:incf n k)
+                       (when rd (setf last rd)))
+                     (setf lo hi)
+                  until (or (cl:>= n count*)
+                            (cl:> lo (cl:+ last +gregorian-cycle-days+)))))))))
+
+(defmethod next-occurrence ((s compound-schedule) after &key inclusive)
+  (%next-by-count s after inclusive))
 
 (defclass predicate-schedule (schedule)
   ((test :initarg :test :reader predicate-schedule-test)
@@ -726,6 +775,13 @@ Islamic fajr/isha accept :angle."))
      :to (and to (date-from-rd (cl:- (date-rd to) d)))
      :count count)))
 
+(defmethod next-occurrence ((s offset-schedule) after &key inclusive)
+  (let* ((d (offset-schedule-days s))
+         (x (next-occurrence (offset-schedule-basis s)
+                             (date-from-rd (cl:- (date-rd (%as-date after)) d))
+                             :inclusive inclusive)))
+    (and x (date-from-rd (cl:+ (date-rd (occurrence-date x)) d)))))
+
 (defmethod occurrence-p ((ad annual-date) (date date))
   (and (cl:= (annual-date-month ad) (date-month date))
        (cl:= (annual-date-day ad) (date-day date))))
@@ -736,7 +792,10 @@ Islamic fajr/isha accept :angle."))
   (unless (or from to)
     (error 'unbounded-schedule :schedule ad :message "annual-date needs :from or :to"))
   (let ((y0 (if from (date-year from) (cl:1- (date-year to))))
-        (y1 (if to (date-year to) (cl:+ (date-year from) (or count 1))))
+        (y1 (cond (to (date-year to))
+                  ;; Feb 29 can skip 8 years (2096 → 2104).
+                  (count (cl:+ (date-year from) (cl:* 8 count)))
+                  (t (cl:1+ (date-year from)))))
         (n 0))
     (loop for year from y0 to y1
           for d = (ignore-errors (annual-date-in-year ad year :overflow :error))
