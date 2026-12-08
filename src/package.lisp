@@ -159,6 +159,7 @@
    #:clock-now
    #:*clock*
    #:now
+   #:local-offset-zone
    #:today
    #:system-clock
    #:fixed-clock

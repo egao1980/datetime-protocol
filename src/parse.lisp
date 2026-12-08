@@ -11,20 +11,39 @@
            :message (format nil "expected ~c at position ~d" ch pos)))
   (cl:1+ pos))
 
+(defun %ascii-digit-p (ch) (char<= #\0 ch #\9))
+
 (defun %parse-fixed-int (string pos width)
-  "Parse WIDTH decimal digits starting at POS. Returns (values int new-pos)."
+  "Parse WIDTH ASCII decimal digits starting at POS. Returns (values int new-pos).
+No sign, no non-ASCII digits (PARSE-INTEGER takes both)."
   (let ((end (cl:+ pos width)))
     (unless (cl:<= end (length string))
       (error 'datetime-parse-error :input string :message "unexpected end of input"))
+    (loop for i from pos below end
+          unless (%ascii-digit-p (char string i))
+            do (error 'datetime-parse-error :input string
+                      :message (format nil "expected a digit at position ~d" i)))
     (values (parse-integer string :start pos :end end) end)))
+
+(defun %check-field (string name value low high)
+  (unless (cl:<= low value high)
+    (error 'datetime-parse-error :input string
+           :message (format nil "~a ~d out of range ~d..~d" name value low high))))
+
+(defun %check-date-fields (string year month day)
+  (%check-field string "month" month 1 12)
+  (%check-field string "day" day 1 (days-in-gregorian-month year month)))
 
 (defun %parse-fraction-nanos (string pos)
   "Parse an optional '.' + digits fractional-second at POS. Returns
 (values nanos new-pos); nanos is 0 and new-pos = pos when there is none."
   (if (and (cl:< pos (length string)) (char= (char string pos) #\.))
       (let ((start (cl:1+ pos)) (end (cl:1+ pos)))
-        (loop while (and (cl:< end (length string)) (digit-char-p (char string end)))
+        (loop while (and (cl:< end (length string)) (%ascii-digit-p (char string end)))
               do (incf end))
+        (when (cl:= end start)
+          (error 'datetime-parse-error :input string
+                 :message "fraction needs at least one digit after '.'"))
         (let* ((digits (subseq string start end))
                (nine (if (cl:>= (length digits) 9)
                          (subseq digits 0 9)
@@ -43,6 +62,8 @@
        (multiple-value-bind (hh p2) (%parse-fixed-int string (cl:1+ pos) 2)
          (let ((p3 (if (and (cl:< p2 (length string)) (char= (char string p2) #\:)) (cl:1+ p2) p2)))
            (multiple-value-bind (mm p4) (%parse-fixed-int string p3 2)
+             (%check-field string "offset hour" hh 0 23)
+             (%check-field string "offset minute" mm 0 59)
              (values (cl:* sign (cl:+ (cl:* hh 3600) (cl:* mm 60))) p4))))))
     (t (error 'datetime-parse-error :input string :message "expected an offset (Z or +/-HH:MM)"))))
 
@@ -56,7 +77,9 @@
       (values nil pos)))
 
 (defun %parse-date-time-prefix (string)
-  "Parse \"YYYY-MM-DD[T ]HH:MM:SS[.fraction]\". Returns (values moment new-pos)."
+  "Parse \"YYYY-MM-DD[T ]HH:MM:SS[.fraction]\". Returns (values moment new-pos
+leap-second-p). Fields are range-checked; second 60 (a leap second) comes back
+as second 59 with LEAP-SECOND-P true, and the caller decides if it is allowed."
   (multiple-value-bind (year p1) (%parse-fixed-int string 0 4)
     (let ((p2 (%require-char string p1 #\-)))
       (multiple-value-bind (month p3) (%parse-fixed-int string p2 2)
@@ -72,9 +95,24 @@
                     (let ((p10 (%require-char string p9 #\:)))
                       (multiple-value-bind (second p11) (%parse-fixed-int string p10 2)
                         (multiple-value-bind (nano p12) (%parse-fraction-nanos string p11)
+                          (%check-date-fields string year month day)
+                          (%check-field string "hour" hour 0 23)
+                          (%check-field string "minute" minute 0 59)
+                          (%check-field string "second" second 0 60)
                           (values (make-moment (make-date year month day)
-                                                (make-time-of-day hour minute second nano))
-                                  p12))))))))))))))
+                                                (make-time-of-day hour minute (min second 59) nano))
+                                  p12
+                                  (cl:= second 60)))))))))))))))
+
+(defun %check-leap-second (string moment offset-seconds)
+  "A leap second is only valid at 23:59:60 UTC."
+  (let ((utc-minute (mod (cl:- (cl:+ (cl:* 60 (time-of-day-hour (moment-time moment)))
+                                     (time-of-day-minute (moment-time moment)))
+                               (floor offset-seconds 60))
+                         1440)))
+    (unless (cl:= utc-minute 1439)
+      (error 'datetime-parse-error :input string
+             :message "leap second (:60) is only valid at 23:59 UTC"))))
 
 (defmacro %wrap-parse-errors ((input) &body body)
   `(handler-case (progn ,@body)
@@ -93,6 +131,7 @@
             (multiple-value-bind (day p5) (%parse-fixed-int string p4 2)
               (unless (cl:= p5 (length string))
                 (error 'datetime-parse-error :input string :message "trailing characters"))
+              (%check-date-fields string year month day)
               (make-date year month day))))))))
 
 (defun parse-iso-time (string)
@@ -106,14 +145,20 @@
               (multiple-value-bind (nano p6) (%parse-fraction-nanos string p5)
                 (unless (cl:= p6 (length string))
                   (error 'datetime-parse-error :input string :message "trailing characters"))
+                (%check-field string "hour" hour 0 23)
+                (%check-field string "minute" minute 0 59)
+                (%check-field string "second" second 0 59)
                 (make-time-of-day hour minute second nano)))))))))
 
 (defun parse-moment (string)
   "Parse a zone-naive \"YYYY-MM-DDTHH:MM:SS[.fraction]\"."
   (%wrap-parse-errors (string)
-    (multiple-value-bind (moment pos) (%parse-date-time-prefix string)
+    (multiple-value-bind (moment pos leap-p) (%parse-date-time-prefix string)
       (unless (cl:= pos (length string))
         (error 'datetime-parse-error :input string :message "trailing characters"))
+      (when leap-p
+        (error 'datetime-parse-error :input string
+               :message "leap second (:60) needs an offset"))
       moment)))
 
 (defun parse-rfc3339 (string)
@@ -121,10 +166,15 @@
 +/-HH:MM), returning a ZONED-MOMENT. An optional bracketed zone id suffix
 (\"...+01:00[Europe/Berlin]\") attaches a history-aware NAMED-ZONE (resolved
 through tzdata's alias table when cl-stack-tzdata is loaded) instead of a
-bare fixed offset."
+bare fixed offset.
+
+Fields are range-checked (month, day of month, hour, minute, offset). A leap
+second is accepted only at 23:59:60 UTC and reads as 23:59:59 (as Java's
+Instant.parse does)."
   (%wrap-parse-errors (string)
-    (multiple-value-bind (moment p1) (%parse-date-time-prefix string)
+    (multiple-value-bind (moment p1 leap-p) (%parse-date-time-prefix string)
       (multiple-value-bind (offset p2) (%parse-offset string p1)
+        (when leap-p (%check-leap-second string moment offset))
         (multiple-value-bind (zone-name p3) (%parse-bracket-zone string p2)
           (unless (cl:= p3 (length string))
             (error 'datetime-parse-error :input string :message "trailing characters"))
@@ -148,15 +198,29 @@ bare fixed offset."
 (defun print-iso-moment (moment)
   (format nil "~aT~a" (print-iso-date (moment-date moment)) (print-iso-time (moment-time moment))))
 
-(defgeneric print-rfc3339 (value)
-  (:documentation "Print VALUE (an INSTANT or ZONED-MOMENT) as RFC 3339."))
+(defgeneric print-rfc3339 (value &key fraction-digits)
+  (:documentation "Print VALUE (an INSTANT or ZONED-MOMENT) as RFC 3339.
+FRACTION-DIGITS NIL (default) prints the fraction with trailing zeros dropped
+and none for whole seconds; an integer 0..9 prints exactly that many digits,
+truncated (3 = milliseconds, \"...T12:00:01.250Z\")."))
 
-(defmethod print-rfc3339 ((value instant))
-  (print-rfc3339 (instant-in-zone value +utc+)))
+(defmethod print-rfc3339 ((value instant) &key fraction-digits)
+  (print-rfc3339 (instant-in-zone value +utc+) :fraction-digits fraction-digits))
 
-(defmethod print-rfc3339 ((value zoned-moment))
-  (let ((offset (zoned-moment-offset-seconds value)))
-    (format nil "~a~a" (print-iso-moment (zoned-moment-moment value))
+(defmethod print-rfc3339 ((value zoned-moment) &key fraction-digits)
+  (check-type fraction-digits (or null (integer 0 9)))
+  (let* ((offset (zoned-moment-offset-seconds value))
+         (moment (zoned-moment-moment value))
+         (tod (moment-time moment)))
+    (format nil "~aT~2,'0d:~2,'0d:~2,'0d~a~a"
+            (print-iso-date (moment-date moment))
+            (time-of-day-hour tod) (time-of-day-minute tod) (time-of-day-second tod)
+            (if fraction-digits
+                (if (cl:zerop fraction-digits)
+                    ""
+                    (format nil ".~v,'0d" fraction-digits
+                            (floor (time-of-day-nano tod) (expt 10 (cl:- 9 fraction-digits)))))
+                (%format-fraction-nanos (time-of-day-nano tod)))
             (if (cl:zerop offset) "Z" (%format-offset offset)))))
 
 ;;; --- RFC 7231 HTTP-date ----------------------------------------------------

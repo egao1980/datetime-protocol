@@ -45,9 +45,58 @@
          (zm (parse-rfc3339 printed)))
     (ok (value= i (zoned-moment-to-instant zm)))))
 
+(deftest print-rfc3339-fraction-digits
+  (let ((i (make-instant 1795262401 250000000)))
+    (ok (string= "2026-11-21T12:00:01.25Z" (print-rfc3339 i)))
+    (ok (string= "2026-11-21T12:00:01.250Z" (print-rfc3339 i :fraction-digits 3)))
+    (ok (string= "2026-11-21T12:00:01.2Z" (print-rfc3339 i :fraction-digits 1)))
+    (ok (string= "2026-11-21T12:00:01Z" (print-rfc3339 i :fraction-digits 0)))
+    (ok (string= "2026-11-21T12:00:01.000Z"
+                 (print-rfc3339 (make-instant 1795262401) :fraction-digits 3)))
+    (ok (string= "2026-11-21T14:00:01.250+02:00"
+                 (print-rfc3339 (parse-rfc3339 "2026-11-21T14:00:01.25+02:00")
+                                :fraction-digits 3)))))
+
+(deftest local-offset-zone-prints-an-offset
+  (let* ((i (make-instant 1795262401))
+         (zone (local-offset-zone i))
+         (offset (zone-offset-for-instant zone i))
+         (text (print-rfc3339 (instant-in-zone i zone))))
+    (ok (zerop (mod offset 60)))
+    (ok (<= (* -18 3600) offset (* 18 3600)))
+    (ok (value= i (zoned-moment-to-instant (parse-rfc3339 text))) text)))
+
 (deftest parse-rfc3339-invalid-signals
   (ok (signals (parse-rfc3339 "2024-10-27T08:00:00") 'datetime-parse-error))
   (ok (signals (parse-rfc3339 "not-a-date") 'datetime-parse-error)))
+
+(deftest parse-rfc3339-rejects-bad-fields
+  ;; JSON-Schema-Test-Suite format date-time cases (datetime-protocol#19).
+  (dolist (bad '("1990-02-31T15:59:59.123-08:00" "2020-02-30T00:00:00Z"
+                 "2021-02-29T00:00:00Z" "0100-02-29T00:00:00Z" "2100-02-29T00:00:00Z"
+                 "1998-13-01T00:00:00Z" "2024-00-15T00:00:00Z" "2024-01-00T00:00:00Z"
+                 "1990-12-31T15:59:59-24:00" "1990-12-31T15:60:00Z"
+                 "1990-12-31T10:00:00+10:60" "1990-12-31T24:00:00Z"
+                 "1998-12-31T23:58:60Z" "1998-12-31T22:59:60Z"
+                 "1985-04-12T23:20:50.Z" "2024-+1-01T00:00:00Z"
+                 #.(format nil "1963-06-1~cT00:00:00Z" (code-char #x09EA))
+                 #.(format nil "1963-06-11T0~c:00:00Z" (code-char #x09EA))))
+    (ok (signals (parse-rfc3339 bad) 'datetime-parse-error) bad)))
+
+(deftest parse-rfc3339-leap-second
+  ;; Valid only at 23:59:60 UTC; reads as 23:59:59 of the same instant.
+  (ok (value= (zoned-moment-to-instant (parse-rfc3339 "1998-12-31T23:59:59Z"))
+              (zoned-moment-to-instant (parse-rfc3339 "1998-12-31T23:59:60Z"))))
+  (ok (parse-rfc3339 "1998-12-31T15:59:60.123-08:00"))
+  (ok (signals (parse-moment "1998-12-31T23:59:60") 'datetime-parse-error)))
+
+(deftest parse-iso-date-time-ranges
+  (ok (value= (make-date 2024 2 29) (parse-iso-date "2024-02-29")))
+  (ok (value= (make-date 2000 2 29) (parse-iso-date "2000-02-29")))
+  (dolist (bad '("2021-02-29" "2020-04-31" "2020-12-32" "1998-13-01" "2024-01-00"))
+    (ok (signals (parse-iso-date bad) 'datetime-parse-error) bad))
+  (dolist (bad '("24:00:00" "00:60:00" "00:00:60" "08:30:06."))
+    (ok (signals (parse-iso-time bad) 'datetime-parse-error) bad)))
 
 (deftest print-parse-http-date-roundtrip
   ;; RFC 7231 example date, 1994-11-06 is a Sunday.
