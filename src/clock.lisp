@@ -40,6 +40,15 @@ convenience entry point built on top of this extension point."))
   "The current INSTANT, from CLOCK (default *CLOCK*)."
   (clock-now clock))
 
+(defun local-offset-zone (&optional (instant (now)))
+  "A FIXED-OFFSET-ZONE holding the OS local UTC offset at INSTANT (default now),
+DST included, as DECODE-UNIVERSAL-TIME reports it. For printing local times
+with their offset; named zones come from cl-stack-tzdata."
+  (multiple-value-bind (s mi h d mo y dow dst tz)
+      (decode-universal-time (cl:+ (instant-seconds instant) +universal-to-unix-offset+))
+    (declare (ignore s mi h d mo y dow))
+    (make-fixed-offset-zone (round (cl:* -3600 (cl:- tz (if dst 1 0)))))))
+
 (defun today (&optional (zone +utc+) (clock *clock*))
   "The current DATE in ZONE (default +UTC+), from CLOCK (default *CLOCK*)."
   (zoned-moment-date (instant-in-zone (now clock) zone)))
