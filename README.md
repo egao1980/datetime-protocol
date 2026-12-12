@@ -39,6 +39,12 @@ Arithmetic is done through shadowed operators (`+ - < <= > >= = /= min max`) bac
 (print-rfc3339 (now) :fraction-digits 3)    ; => "2026-12-08T10:15:00.250Z" (ms)
 (print-rfc3339 (instant-in-zone (now) (local-offset-zone)))  ; => "2026-12-08T11:15:00.25+01:00"
 (parse-rfc3339 "2020-02-30T00:00:00Z")      ; => DATETIME-PARSE-ERROR (fields are range-checked)
+(parse-rfc3339 "2024-10-27T08:00:00+0200" :strict t)  ; => DATETIME-PARSE-ERROR (RFC 3339 grammar only)
+(parse-rfc3339 "2022-07-08T00:14:07Z[Europe/London][u-ca=chinese]")
+;; => #<ZONED-MOMENT ...>, (("u-ca" "chinese" NIL))   ; RFC 9557 suffixes
+(parse-rfc3339-time "15:59:60-08:00")       ; => #<TIME-OF-DAY 15:59:59>, -28800 (leap second)
+(parse-iso-duration "P1Y2M3DT4H5M6S")       ; => #<PERIOD 1Y 2M 3D>, #<DURATION 14706 s>
+(parse-iso-duration "PT0.5S" :strict t)     ; => DATETIME-PARSE-ERROR (RFC 3339 App. A)
 (with-fields (make-date 2024 2 29) :year 2023 :overflow :clamp)  ; => #<DATE 2023-02-28>
 ```
 

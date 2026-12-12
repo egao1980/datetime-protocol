@@ -1,5 +1,9 @@
 (in-package #:datetime-protocol/tests)
 
+(deftest resolve-zone-id-unknown-signals
+  ;; tzdata's CANONICAL-ZONE-ID echoes unknown ids; RESOLVE-ZONE-ID must not.
+  (ok (signals (resolve-zone-id "Mars/Olympus_Mons") 'zone-not-found)))
+
 ;;;; Timezone protocol. +UTC+ / fixed-offset zones are always exercised;
 ;;;; named-zone / DST gap-overlap tests are skipped when cl-stack-tzdata is
 ;;;; not loaded in this image (it is a soft dependency of datetime-protocol).
