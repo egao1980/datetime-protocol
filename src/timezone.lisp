@@ -37,7 +37,9 @@ ZONE-NAME at UNIX-SECONDS."))
   (values 0 "UTC" nil))
 
 (defmethod repository-resolve-id ((repository tzdata-tz-repository) id)
-  (handler-case (uiop:symbol-call :cl-stack-tzdata 'canonical-zone-id id)
+  ;; FIND-ZONE, not CANONICAL-ZONE-ID: the latter echoes an unknown id back.
+  (handler-case (uiop:symbol-call :cl-stack-tzdata 'zone-canonical-id
+                                  (uiop:symbol-call :cl-stack-tzdata 'find-zone id))
     (error (e) (error 'zone-not-found :zone-id id :message (princ-to-string e)))))
 
 (defmethod repository-offset-at ((repository tzdata-tz-repository) zone-name unix-seconds)

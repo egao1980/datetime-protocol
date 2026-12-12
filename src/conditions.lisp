@@ -21,6 +21,20 @@
              (format s "time zone not found: ~s~@[ (~a)~]"
                      (zone-not-found-zone-id c) (datetime-error-message c)))))
 
+(define-condition zone-suffix-not-found (datetime-parse-error zone-not-found) ()
+  (:documentation "An RFC 9557 \"[Zone/Name]\" suffix names no known zone.
+Restart USE-OFFSET-ZONE keeps the parsed offset as a fixed-offset zone.")
+  (:report (lambda (c s)
+             (format s "unknown time-zone suffix ~s~@[ (~a)~]~@[ in ~s~]"
+                     (zone-not-found-zone-id c) (datetime-error-message c)
+                     (datetime-parse-error-input c)))))
+
+(defun use-offset-zone (&optional condition)
+  "Invoke restart USE-OFFSET-ZONE: read an unknown zone suffix as the fixed
+offset in the text."
+  (let ((restart (find-restart 'use-offset-zone condition)))
+    (when restart (invoke-restart restart))))
+
 (define-condition ambiguous-zone-abbreviation (datetime-error)
   ((abbreviation :initarg :abbreviation :reader ambiguous-zone-abbreviation-abbreviation)
    (candidates :initarg :candidates :reader ambiguous-zone-abbreviation-candidates :initform nil))
