@@ -48,6 +48,13 @@ COUNT is ignored; UNTIL is honoured."))
 FROM inclusive, TO exclusive (like INTERVAL). FUNCTION receives a DATE
 or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE."))
 
+(defmethod map-occurrences :around (function schedule &key from to count)
+  "A zero query limit never starts a walk, even on an unbounded schedule."
+  (declare (ignore function schedule from to))
+  (check-type count (or null (integer 0)))
+  (unless (eql count 0)
+    (call-next-method)))
+
 (defgeneric next-occurrence (schedule after &key inclusive)
   (:documentation "First occurrence at/after AFTER."))
 
@@ -649,11 +656,19 @@ Values: number emitted, RD of the last one (or NIL)."
   (let ((raw '()) (n 0) (last nil))
     (dolist (inc (compound-include s))
       (map-occurrences (lambda (d) (push d raw)) inc :from from :to to :count nil))
+    ;; OCCURRENCE-P intentionally ignores rule COUNT. Subtract generated
+    ;; dates in this window, using the same day keys as deduplication.
+    (when (and raw (compound-exclude s))
+      (let ((lo (or from (date-from-rd
+                          (loop for x in raw minimize (date-rd (occurrence-date x)))))))
+        (dolist (ex (compound-exclude s))
+          (map-occurrences
+           (lambda (x) (setf (gethash (date-rd (occurrence-date x)) seen) t))
+           ex :from lo :to to))))
     (dolist (x (stable-sort (nreverse raw) #'cl:< :key (lambda (x) (date-rd (occurrence-date x))))
                (values n last))
       (let ((d (occurrence-date x)))
-        (unless (or (gethash (date-rd d) seen)
-                    (some (lambda (ex) (occurrence-p ex d)) (compound-exclude s)))
+        (unless (gethash (date-rd d) seen)
           (setf (gethash (date-rd d) seen) t
                 last (date-rd d))
           (funcall function x) (cl:incf n)

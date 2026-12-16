@@ -1,5 +1,5 @@
 (defsystem "datetime-protocol"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "CLOS datetime protocol for cl-stack (instant/duration/period, chronology, clock, timezone, ISO 8601/RFC 3339/RFC 7231, relative time ranges)"
   :author "Nikolai Matiushev"
   :license "MIT"

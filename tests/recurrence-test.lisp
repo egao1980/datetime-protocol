@@ -100,6 +100,18 @@
     (ok (%dates= (list (%d 2024 1 4) (%d 2024 1 5))
                  (occurrences s :from (%d 2024 1 4))))))
 
+(deftest query-count-zero
+  (let* ((start (%d 2026 1 1))
+         (end (%d 2026 1 4))
+         (r (daily :from start)))
+    (dolist (s (list r (date-set start) (schedule-union r)))
+      (let ((calls 0))
+        (map-occurrences (lambda (d) (declare (ignore d)) (incf calls))
+                         s :to end :count 0)
+        (ok (zerop calls)))
+      (ok (null (occurrences s :count 0)))
+      (ok (%dates= (list start) (occurrences s :to end :count 1))))))
+
 ;;; --- combinators ---------------------------------------------------------
 
 (deftest schedule-union-and-except
@@ -111,6 +123,17 @@
                  (occurrences u :from (%d 2024 1 1) :to (%d 2024 1 10))))
     (ok (%dates= (list (%d 2024 1 1) (%d 2024 1 5))
                  (occurrences e :from (%d 2024 1 1) :to (%d 2024 1 10))))))
+
+(deftest exclusions-honor-rule-count
+  (let* ((a (%d 2026 1 1)) (b (%d 2026 1 2)) (c (%d 2026 1 3))
+         (d (%d 2026 1 4)) (all (daily :from a))
+         (once (daily :from a :count 1))
+         (s (schedule-except all once)))
+    (ok (occurrence-p once b) "standalone membership still ignores COUNT")
+    (ok (%dates= (list b c) (occurrences s :to d)))
+    (ok (%dates= (list b c) (occurrences s :from b :to d)))
+    (ok (%dates= (occurrences (schedule-except all (date-set a)) :count 2)
+                 (occurrences s :count 2)))))
 
 (deftest offset-schedule-good-friday
   (let ((gf (offset-schedule (event-schedule :computus :easter-western) -2)))
