@@ -112,6 +112,42 @@
       (ok (null (occurrences s :count 0)))
       (ok (%dates= (list start) (occurrences s :to end :count 1))))))
 
+(deftest rule-count-must-be-positive
+  "#27: COUNT=0 or below never ended the walk."
+  (let ((d0 (%d 2026 1 1)))
+    (ok (signals (parse-rrule "FREQ=DAILY;COUNT=0" :from d0) 'datetime-parse-error))
+    (ok (signals (parse-rrule "FREQ=DAILY;COUNT=-1" :from d0) 'datetime-parse-error))
+    (ok (null (occurrences (daily :from d0 :count 0))))
+    (ok (null (occurrences (monthly :from d0 :count 0) :to (%d 2027 1 1))))
+    (ok (signals (daily :from d0 :count -1) 'type-error))))
+
+(defparameter *bad-rrules*
+  (list "FREQ=DAILY;INTERVAL=abc" "FREQ=DAILY;INTERVAL=0" "FREQ=DAILY;INTERVAL=-2"
+        "FREQ=DAILY;COUNT=abc" "FREQ=DAILY;COUNT=+3" "FREQ=DAILY;COUNT=1234567890123"
+        "FREQ=MONTHLY;BYDAY=+MO" "FREQ=MONTHLY;BYDAY=0MO" "FREQ=MONTHLY;BYDAY=6MO"
+        "FREQ=YEARLY;BYDAY=54MO" "FREQ=MONTHLY;BYDAY=XX"
+        (format nil "DTSTART 20260101~%RRULE:FREQ=DAILY;COUNT=2")
+        "FREQ=YEARLY;BYMONTH=13;BYMONTHDAY=1;COUNT=2" "FREQ=YEARLY;BYMONTH=0"
+        "FREQ=MONTHLY;BYMONTHDAY=0" "FREQ=MONTHLY;BYMONTHDAY=32" "FREQ=MONTHLY;BYMONTHDAY=-32"
+        "FREQ=MONTHLY;BYMONTHDAY=1;BYSETPOS=0" "FREQ=MONTHLY;BYMONTHDAY=1,"
+        "FREQ=DAILY;UNTIL=garbage" "FREQ=DAILY;UNTIL=20261350" "FREQ=DAILY;UNTIL=2026010"
+        "FREQ=DAILY;UNTIL=20260101T250000Z" "FREQ=DAILY;DTSTART=20260231"
+        (format nil "DTSTART:20260231~%RRULE:FREQ=DAILY;COUNT=2")
+        "FREQ=DAILY;WKST=XX")
+  "#31: each signals DATETIME-PARSE-ERROR.")
+
+(deftest parse-rrule-rejects-bad-fields
+  (dolist (s *bad-rrules*)
+    (ok (signals (parse-rrule s :from (%d 2026 1 1)) 'datetime-parse-error) s)))
+
+(deftest parse-rrule-duplicate-by-values
+  (ok (%dates= (list (%d 2026 1 1) (%d 2026 2 1) (%d 2026 3 1))
+               (occurrences (parse-rrule "FREQ=MONTHLY;BYMONTHDAY=1,1,1;COUNT=3"
+                                         :from (%d 2026 1 1)))))
+  (ok (string= "FREQ=DAILY;UNTIL=20260110"
+               (print-rrule (parse-rrule "FREQ=DAILY;UNTIL=20260110T120000Z"
+                                         :from (%d 2026 1 1))))))
+
 ;;; --- combinators ---------------------------------------------------------
 
 (deftest schedule-union-and-except

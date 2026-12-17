@@ -34,22 +34,23 @@ No sign, no non-ASCII digits (PARSE-INTEGER takes both)."
   (%check-field string "month" month 1 12)
   (%check-field string "day" day 1 (days-in-gregorian-month year month)))
 
-(defun %parse-fraction-nanos (string pos)
-  "Parse an optional '.' + digits fractional-second at POS. Returns
-(values nanos new-pos); nanos is 0 and new-pos = pos when there is none."
-  (if (and (cl:< pos (length string)) (char= (char string pos) #\.))
-      (let ((start (cl:1+ pos)) (end (cl:1+ pos)))
-        (loop while (and (cl:< end (length string)) (%ascii-digit-p (char string end)))
-              do (incf end))
+(defun %parse-fraction-nanos (string pos &optional comma)
+  "Parse an optional '.' (or, when COMMA, ',') + digits fractional-second at
+POS. Returns (values nanos new-pos); nanos is 0 and new-pos = pos when there
+is none. Digits past the ninth are read and dropped."
+  (if (and (cl:< pos (length string))
+           (or (char= (char string pos) #\.)
+               (and comma (char= (char string pos) #\,))))
+      (let* ((start (cl:1+ pos))
+             (end (or (position-if-not #'%ascii-digit-p string :start start)
+                      (length string))))
         (when (cl:= end start)
           (error 'datetime-parse-error :input string
-                 :message "fraction needs at least one digit after '.'"))
-        (let* ((digits (subseq string start end))
-               (nine (if (cl:>= (length digits) 9)
-                         (subseq digits 0 9)
-                         (concatenate 'string digits
-                                      (make-string (cl:- 9 (length digits)) :initial-element #\0)))))
-          (values (parse-integer nine) end)))
+                                       :message "fraction needs at least one digit after the separator"))
+        (let ((digits (cl:min 9 (cl:- end start))))
+          (values (cl:* (parse-integer string :start start :end (cl:+ start digits))
+                        (expt 10 (cl:- 9 digits)))
+                  end)))
       (values 0 pos)))
 
 (defun %parse-offset (string pos &optional strict)
@@ -198,15 +199,6 @@ STRICT requires the T separator (either case)."
       (error 'datetime-parse-error :input string
                                    :message "leap second (:60) is only valid at 23:59 UTC"))))
 
-(defmacro %wrap-parse-errors ((input) &body body)
-  "Turn any other error in BODY into a DATETIME-PARSE-ERROR. HANDLER-BIND, so
-restarts set up in BODY stay live for outer handlers."
-  `(handler-bind ((error (lambda (e)
-                           (unless (typep e 'datetime-parse-error)
-                             (error 'datetime-parse-error :input ,input
-                                                          :message (princ-to-string e))))))
-     ,@body))
-
 ;;; --- ISO 8601 -------------------------------------------------------------
 
 (defun parse-iso-date (string)
@@ -302,32 +294,6 @@ LEAP-SECONDS NIL refuses it outright (JSON Schema 2020-12+ `time`)."
 
 ;;; --- ISO 8601 / RFC 3339 App. A durations --------------------------------
 
-(defun %duration-components (string pos)
-  "Read the components after \"P\": a list of (integer nanos-or-nil unit
-in-time-p), in order."
-  (let ((len (length string)) (in-time nil) (components '()))
-    (flet ((fail (message) (error 'datetime-parse-error :input string :message message)))
-      (loop while (cl:< pos len)
-            do (if (char= (char string pos) #\T)
-                   (progn (when in-time (fail "a second T"))
-                     (setf in-time t)
-                     (incf pos)
-                     (unless (and (cl:< pos len) (%ascii-digit-p (char string pos)))
-                       (fail "T needs a time component")))
-                   (let ((start pos) (nanos nil))
-                     (loop while (and (cl:< pos len) (%ascii-digit-p (char string pos)))
-                           do (incf pos))
-                     (when (cl:= pos start)
-                       (fail (format nil "expected a digit at position ~d" pos)))
-                     (let ((int (parse-integer string :start start :end pos)))
-                       (when (and (cl:< pos len) (member (char string pos) '(#\. #\,)))
-                         (multiple-value-setq (nanos pos)
-                                              (%parse-fraction-nanos (substitute #\. #\, string :start pos :count 1) pos)))
-                       (when (cl:>= pos len) (fail "a number needs a unit"))
-                       (push (list int nanos (char string pos) in-time) components)
-                       (incf pos)))))
-      (nreverse components))))
-
 (defun parse-iso-duration (string &key strict)
   "Parse an ISO 8601 duration, \"P1Y2M3DT4H5M6S\" or \"P2W\". Returns (values
 period duration): years, months, weeks (as 7 days) and days go to the PERIOD;
@@ -336,36 +302,59 @@ hours, minutes and seconds to the exact DURATION.
 STRICT is the RFC 3339 Appendix A grammar (JSON Schema `duration`): units in
 a run with no gap (no \"P1Y2D\"), weeks alone, no fraction, no sign. Without
 it: any units in order, weeks with days, a leading sign, and a fraction on
-the seconds (\"PT0.5S\", \"PT0,5S\")."
+the seconds (\"PT0.5S\", \"PT0,5S\"). A number has at most 100 digits. One
+pass: the first bad unit fails, so the time is linear in the input."
   (%wrap-parse-errors (string)
     (flet ((fail (message) (error 'datetime-parse-error :input string :message message)))
-      (let ((pos 0) (sign 1))
-        (when (and (not strict) (cl:< pos (length string)) (member (char string pos) '(#\+ #\-)))
+      (let ((pos 0) (sign 1) (len (length string)))
+        (when (and (not strict) (cl:< pos len) (member (char string pos) '(#\+ #\-)))
           (when (char= (char string pos) #\-) (setf sign -1))
           (incf pos))
-        (unless (and (cl:< pos (length string)) (char= (char string pos) #\P))
+        (unless (and (cl:< pos len) (char= (char string pos) #\P))
           (fail "a duration starts with P"))
-        (let ((components (%duration-components string (cl:1+ pos)))
-              (date-seen '()) (time-seen '())
+        (incf pos)
+        (let ((in-time nil) (date-seen '()) (time-seen '())
               (fields (list :y 0 :m 0 :w 0 :d 0 :h 0 :tm 0 :s 0))
               (nanos 0))
-          (unless components (fail "no components"))
-          (loop for (int frac unit in-time) in components
-                for index = (or (position unit (if in-time "HMS" "YMWD"))
-                                (fail (format nil "unit ~a not allowed ~:[before~;after~] T"
-                                              unit in-time)))
-                for last = (first (if in-time time-seen date-seen))
-                do (when (and last (cl:<= index last)) (fail "units out of order"))
-                   ;; RFC 3339 runs: Y M D (W apart) and H M S, no gap.
-                   (when (and strict last (cl:/= index (cl:1+ last))
-                              (not (and (not in-time) (cl:= last 1) (cl:= index 3))))
-                     (fail "RFC 3339 durations take units in a run with no gap"))
-                   (when frac
-                     (when strict (fail "RFC 3339 durations take no fraction"))
-                     (unless (and in-time (char= unit #\S)) (fail "only seconds take a fraction"))
-                     (setf nanos frac))
-                   (if in-time (push index time-seen) (push index date-seen))
-                   (setf (getf fields (nth index (if in-time '(:h :tm :s) '(:y :m :w :d)))) int))
+          (loop while (cl:< pos len)
+                do (if (char= (char string pos) #\T)
+                       (progn
+                         (when in-time (fail "a second T"))
+                         (setf in-time t)
+                         (incf pos)
+                         (unless (and (cl:< pos len) (%ascii-digit-p (char string pos)))
+                           (fail "T needs a time component")))
+                       (let* ((start pos)
+                              (end (or (position-if-not #'%ascii-digit-p string :start start) len))
+                              (frac nil))
+                         (when (cl:= end start)
+                           (fail (format nil "expected a digit at position ~d" start)))
+                         (when (cl:> (cl:- end start) 100)
+                           ;; PARSE-INTEGER is quadratic in the digit count.
+                           (fail "a number has more than 100 digits"))
+                         (setf pos end)
+                         (when (and (cl:< pos len) (member (char string pos) '(#\. #\,)))
+                           (multiple-value-setq (frac pos) (%parse-fraction-nanos string pos t)))
+                         (when (cl:>= pos len) (fail "a number needs a unit"))
+                         (let* ((unit (char string pos))
+                                (index (or (position unit (if in-time "HMS" "YMWD"))
+                                           (fail (format nil "unit ~a not allowed ~:[before~;after~] T"
+                                                         unit in-time))))
+                                (last (first (if in-time time-seen date-seen))))
+                           (when (and last (cl:<= index last)) (fail "units out of order"))
+                           ;; RFC 3339 runs: Y M D (W apart) and H M S, no gap.
+                           (when (and strict last (cl:/= index (cl:1+ last))
+                                      (not (and (not in-time) (cl:= last 1) (cl:= index 3))))
+                             (fail "RFC 3339 durations take units in a run with no gap"))
+                           (when frac
+                             (when strict (fail "RFC 3339 durations take no fraction"))
+                             (unless (and in-time (char= unit #\S)) (fail "only seconds take a fraction"))
+                             (setf nanos frac))
+                           (if in-time (push index time-seen) (push index date-seen))
+                           (setf (getf fields (nth index (if in-time '(:h :tm :s) '(:y :m :w :d))))
+                                 (parse-integer string :start start :end end))
+                           (incf pos)))))
+          (unless (or date-seen time-seen) (fail "no components"))
           (when (and strict (member 2 date-seen) (or time-seen (cl:> (length date-seen) 1)))
             (fail "RFC 3339 weeks stand alone"))
           (destructuring-bind (&key y m w d h tm s) fields
@@ -432,37 +421,42 @@ truncated (3 = milliseconds, \"...T12:00:01.250Z\")."))
             (date-day date) (aref +http-month-names+ (cl:1- (date-month date))) (date-year date)
             (time-of-day-hour tod) (time-of-day-minute tod) (time-of-day-second tod))))
 
-(defun %split-on-spaces (string)
-  (loop with start = 0
-        with len = (length string)
-        while (cl:< start len)
-        for space = (or (position #\Space string :start start) len)
-        when (cl:> space start) collect (subseq string start space)
-        do (setf start (cl:1+ space))))
-
-(defun %http-month-index (name)
-  (or (position name +http-month-names+ :test #'string-equal)
-      (error 'datetime-parse-error :message (format nil "unknown month ~s" name))))
-
 (defun parse-http-date (string)
-  "Parse an RFC 7231 IMF-fixdate (\"Sun, 06 Nov 1994 08:49:37 GMT\"), returning
-an INSTANT. The obsolete RFC 850 and asctime() formats are not supported."
+  "Parse an RFC 9110 (RFC 7231) IMF-fixdate, \"Sun, 06 Nov 1994 08:49:37 GMT\",
+returning an INSTANT. Exactly that shape: a day name that matches the date,
+a two-digit day, a month name, a four-digit year, HH:MM:SS and GMT; names
+match in any case. Second 60 (a leap second) is read at 23:59 only, as :59.
+The obsolete RFC 850 and asctime() formats are not supported. Anything else
+signals DATETIME-PARSE-ERROR."
   (%wrap-parse-errors (string)
-    (let* ((comma (position #\, string))
-           (rest (string-left-trim " " (subseq string (cl:1+ (or comma -1)))))
-           (parts (%split-on-spaces rest)))
-      (destructuring-bind (day-str month-str year-str time-str &optional zone) parts
-        (declare (ignore zone))
-        (let ((day (parse-integer day-str))
-              (month (cl:1+ (%http-month-index month-str)))
-              (year (parse-integer year-str)))
-          (multiple-value-bind (hour p1) (%parse-fixed-int time-str 0 2)
-            (let ((p2 (%require-char time-str p1 #\:)))
-              (multiple-value-bind (minute p3) (%parse-fixed-int time-str p2 2)
-                (let ((p4 (%require-char time-str p3 #\:)))
-                  (multiple-value-bind (second p5) (%parse-fixed-int time-str p4 2)
-                    (declare (ignore p5))
-                    (zoned-moment-to-instant
-                     (make-zoned-moment (make-moment (make-date year month day)
-                                                       (make-time-of-day hour minute second))
-                                         0 +utc+))))))))))))
+    (flet ((fail (message) (error 'datetime-parse-error :input string :message message))
+           (name-at (names pos)
+             (position-if (lambda (name) (string-equal name string :start2 pos :end2 (cl:+ pos 3)))
+                          names)))
+      (unless (cl:= (length string) 29)
+        (fail "an IMF-fixdate is 29 characters, \"Sun, 06 Nov 1994 08:49:37 GMT\""))
+      (loop for (pos ch) on '(3 #\, 4 #\Space 7 #\Space 11 #\Space 16 #\Space
+                              19 #\: 22 #\: 25 #\Space)
+            by #'cddr
+            do (%require-char string pos ch))
+      (let ((day-name (or (name-at +http-day-names+ 0) (fail "unknown day name")))
+            (day (%parse-fixed-int string 5 2))
+            (month (cl:1+ (or (name-at +http-month-names+ 8) (fail "unknown month name"))))
+            (year (%parse-fixed-int string 12 4))
+            (hour (%parse-fixed-int string 17 2))
+            (minute (%parse-fixed-int string 20 2))
+            (second (%parse-fixed-int string 23 2)))
+        (unless (string-equal "GMT" string :start2 26)
+          (fail "the zone must be GMT"))
+        (%check-date-fields string year month day)
+        (%check-field string "hour" hour 0 23)
+        (%check-field string "minute" minute 0 59)
+        (%check-field string "second" second 0 60)
+        (when (and (cl:= second 60) (not (and (cl:= hour 23) (cl:= minute 59))))
+          (fail "leap second (:60) is only valid at 23:59"))
+        (let ((date (make-date year month day)))
+          (unless (cl:= (cl:1+ day-name) (date-day-of-week date))
+            (fail "day name does not match the date"))
+          (zoned-moment-to-instant
+           (make-zoned-moment (make-moment date (make-time-of-day hour minute (cl:min second 59)))
+                              0 +utc+)))))))
