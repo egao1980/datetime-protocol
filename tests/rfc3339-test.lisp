@@ -156,3 +156,22 @@
   (ok (= 17 (period-days (parse-iso-duration "P2W3D"))))
   (dolist (s (list "P" "PT" "P1YT" "P2D1Y" "PT1D" "P1" "P2S" "P1.5D" (%bengali "P%Y")))
     (ok (signals (parse-iso-duration s) 'datetime-parse-error) s)))
+
+(defun %elapsed-seconds (thunk)
+  (let ((t0 (get-internal-real-time)))
+    (funcall thunk)
+    (/ (- (get-internal-real-time) t0) internal-time-units-per-second 1.0)))
+
+(deftest iso-duration-linear-time
+  "#28: an 80 KB input fails fast, strict or not."
+  (let ((repeated (with-output-to-string (o)
+                    (write-string "PT" o)
+                    (dotimes (i 20000) (write-string "1,1S" o))))
+        (long-number (concatenate 'string "PT" (make-string 80000 :initial-element #\1) "S")))
+    (dolist (s (list repeated long-number))
+      (dolist (strict '(t nil))
+        (let ((elapsed (%elapsed-seconds
+                        (lambda ()
+                          (ok (signals (parse-iso-duration s :strict strict)
+                                       'datetime-parse-error))))))
+          (ok (< elapsed 0.25) (format nil "~,3f s (strict ~a)" elapsed strict)))))))

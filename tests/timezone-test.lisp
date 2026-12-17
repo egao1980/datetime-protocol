@@ -63,13 +63,53 @@
 (deftest dst-spring-forward-gap
   (when (tzdata-available-p)
     ;; America/New_York: 2024-03-10 02:30 local does not exist (clocks jump
-    ;; from 02:00 EST straight to 03:00 EDT).
+    ;; from 02:00 EST straight to 03:00 EDT). The result is normalised: its
+    ;; fields agree with the zone at its instant.
     (let* ((zone (resolve-zone-id "America/New_York"))
            (m (make-moment (make-date 2024 3 10) (make-time-of-day 2 30 0))))
       (ok (eq :gap (zone-local-info zone m)))
       (ok (signals (moment-in-zone m zone :on-gap :strict) 'nonexistent-local-time))
-      (ok (= -18000 (zoned-moment-offset-seconds (moment-in-zone m zone :on-gap :earlier))))
-      (ok (= -14400 (zoned-moment-offset-seconds (moment-in-zone m zone :on-gap :later)))))))
+      ;; :earlier = offset before the gap (java.time, zoneinfo fold=0): 03:30 EDT.
+      (ok (string= "2024-03-10T03:30:00-04:00"
+                   (print-rfc3339 (moment-in-zone m zone :on-gap :earlier))))
+      ;; :later = offset after the gap (zoneinfo fold=1): 01:30 EST.
+      (ok (string= "2024-03-10T01:30:00-05:00"
+                   (print-rfc3339 (moment-in-zone m zone :on-gap :later))))
+      ;; Default = :earlier.
+      (ok (string= "2024-03-10T03:30:00-04:00" (print-rfc3339 (moment-in-zone m zone)))))))
+
+(deftest dst-gap-result-round-trips
+  "#30: a gap result agrees with its zone, so later operations keep it."
+  (when (tzdata-available-p)
+    (let* ((ny (resolve-zone-id "America/New_York"))
+           (zm (moment-in-zone (parse-moment "2026-03-08T02:30:00") ny))
+           (day-before (moment-in-zone (parse-moment "2026-03-07T02:30:00") ny)))
+      (ok (string= "2026-03-08T03:30:00-04:00" (print-rfc3339 zm)))
+      (ok (string= (print-rfc3339 zm)
+                   (print-rfc3339 (instant-in-zone (zoned-moment-to-instant zm) ny))))
+      (let ((next (+ day-before (days 1))))
+        (ok (string= "2026-03-08T03:30:00-04:00" (print-rfc3339 next)))
+        (ok (string= "2026-03-08T03:30:00-04:00" (print-rfc3339 (+ next (seconds 0))))))
+      (ok (string= "2026-03-08T03:30:00-04:00"
+                   (print-rfc3339 (with-fields day-before :day 8)))))))
+
+(defparameter *zone-gap-gold*
+  (with-open-file (in (merge-pathnames "data/tests/zone-gap-gold.sexp"
+                                       (asdf:system-source-directory "datetime-protocol")))
+    (let ((*read-eval* nil))
+      (getf (read in) :cases)))
+  "java.time ZonedDateTime.of results for gaps, overlaps and a normal time;
+scripts/GenerateZoneGapGold.java, cross-checked by check_zone_gap_gold.py.")
+
+(deftest zone-gap-overlap-java-gold
+  (when (tzdata-available-p)
+    (dolist (c *zone-gap-gold*)
+      (destructuring-bind (&key zone local kind result epoch) c
+        (let ((zm (moment-in-zone (parse-moment local) (resolve-zone-id zone))))
+          (ok (and (= epoch (instant-seconds (zoned-moment-to-instant zm)))
+                   (string= result (print-rfc3339 zm)))
+              (format nil "~a ~a (~(~a~)): java ~a, got ~a"
+                      zone local kind result (print-rfc3339 zm))))))))
 
 (deftest dst-fall-back-overlap
   (when (tzdata-available-p)

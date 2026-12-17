@@ -11,6 +11,15 @@
              (format s "datetime parse error~@[: ~a~]~@[ (input ~s)~]"
                      (datetime-error-message c) (datetime-parse-error-input c)))))
 
+(defmacro %wrap-parse-errors ((input) &body body)
+  "Turn any other error in BODY into a DATETIME-PARSE-ERROR. HANDLER-BIND, so
+restarts set up in BODY stay live for outer handlers."
+  `(handler-bind ((error (lambda (e)
+                           (unless (typep e 'datetime-parse-error)
+                             (error 'datetime-parse-error :input ,input
+                                                          :message (princ-to-string e))))))
+     ,@body))
+
 (define-condition datetime-arithmetic-error (datetime-error) ()
   (:report (lambda (c s)
              (format s "datetime arithmetic error~@[: ~a~]" (datetime-error-message c)))))

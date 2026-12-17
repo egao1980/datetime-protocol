@@ -440,8 +440,8 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
       (funcall fn date)
       (when query-left (cl:decf query-left)))
     (values rule-left query-left
-            (or (and rule-left (cl:zerop rule-left))
-                (and query-left (cl:zerop query-left)))
+            (or (and rule-left (cl:<= rule-left 0))
+                (and query-left (cl:<= query-left 0)))
             rd)))
 
 (defun %walk-list (fn rec dates from-rd to-rd rule-left query-left)
@@ -462,6 +462,9 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
     (when (and (recurrence-count r) (recurrence-until r))
       (error 'datetime-arithmetic-error
              :message "RFC 5545: COUNT and UNTIL must not both be set"))
+    ;; COUNT 0: an empty rule (a parsed RRULE never has one).
+    (when (eql (recurrence-count r) 0)
+      (return-from map-occurrences nil))
     (multiple-value-bind (to* count*)
         (%ensure-bound r to count (recurrence-until r) (recurrence-count r))
       (when to* (setf to to*))
@@ -525,6 +528,7 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
   (when (and count until)
     (error 'datetime-arithmetic-error
            :message "RFC 5545: COUNT and UNTIL must not both be set"))
+  (check-type count (or null (integer 0)))
   (make-instance 'recurrence
                  :freq freq :interval (%ensure-interval every)
                  :start (%ensure-date from :from)
@@ -822,33 +826,61 @@ Values: number emitted, RD of the last one (or NIL)."
 
 ;;; --- RFC 5545 RECUR ------------------------------------------------------
 
+(defun %rrule-int (input token &key signed (min 1) max)
+  "TOKEN as an RFC 5545 integer: an optional sign when SIGNED, then 1 to 9
+ASCII digits; the value lies in MIN..MAX and, when SIGNED, is not zero."
+  (let* ((n (length token))
+         (start (if (and signed (cl:plusp n) (member (char token 0) '(#\+ #\-))) 1 0)))
+    (unless (and (cl:<= 1 (cl:- n start) 9)
+                 (loop for i from start below n always (%ascii-digit-p (char token i))))
+      (error 'datetime-parse-error :input input
+                                   :message (format nil "bad integer ~s" token)))
+    (let ((value (parse-integer token)))
+      (when (or (and signed (cl:zerop value))
+                (and min (cl:< value min))
+                (and max (cl:> value max)))
+        (error 'datetime-parse-error :input input
+                                     :message (format nil "~d out of range" value)))
+      value)))
+
 (defun %parse-rfc-date (s)
-  "YYYYMMDD or YYYYMMDDTHHMMSS[Z]. Date-level: take the civil date."
-  (when (and s (cl:>= (length s) 8) (every #'digit-char-p (subseq s 0 8)))
-    (make-date (parse-integer s :start 0 :end 4)
-               (parse-integer s :start 4 :end 6)
-               (parse-integer s :start 6 :end 8))))
+  "RFC 5545 DATE or DATE-TIME: YYYYMMDD or YYYYMMDDTHHMMSS[Z]. Fields are
+range-checked. Date-level: take the civil date."
+  (let ((n (length s)))
+    (unless (member n '(8 15 16))
+      (error 'datetime-parse-error :input s
+                                   :message "expected YYYYMMDD or YYYYMMDDTHHMMSS[Z]"))
+    (let ((year (%parse-fixed-int s 0 4))
+          (month (%parse-fixed-int s 4 2))
+          (day (%parse-fixed-int s 6 2)))
+      (%check-date-fields s year month day)
+      (when (cl:> n 8)
+        (%require-char s 8 #\T)
+        (%check-field s "hour" (%parse-fixed-int s 9 2) 0 23)
+        (%check-field s "minute" (%parse-fixed-int s 11 2) 0 59)
+        (%check-field s "second" (%parse-fixed-int s 13 2) 0 60)
+        (when (cl:= n 16) (%require-char s 15 #\Z)))
+      (make-date year month day))))
 
 (defun %parse-byday (token)
-  (let ((n (length token)))
-    (cond
-      ((cl:< n 2)
-       (error 'datetime-parse-error :input token :message "empty BYDAY"))
-      ((and (cl:>= n 3) (or (char= (char token 0) #\+) (char= (char token 0) #\-)
-                            (digit-char-p (char token 0))))
-       (let* ((cut (if (alpha-char-p (char token 1)) 1
-                       (or (position-if #'alpha-char-p token) n)))
-              (ord (parse-integer token :end cut))
-              (wd (cdr (assoc (subseq token cut) *rfc-weekdays* :test #'string-equal))))
-         (unless wd
-           (error 'datetime-parse-error :input token :message "bad BYDAY weekday"))
-         (cons ord wd)))
-      (t
-       (or (cdr (assoc token *rfc-weekdays* :test #'string-equal))
-           (error 'datetime-parse-error :input token :message "bad BYDAY weekday"))))))
+  "[+/-]ordwk weekday, e.g. MO, 2FR, -1SU. The ordinal is range-checked by
+PARSE-RRULE once FREQ is known."
+  (let* ((n (length token))
+         (cut (cl:- n 2))
+         (wd (and (cl:>= n 2)
+                  (cdr (assoc (subseq token cut) *rfc-weekdays* :test #'string-equal)))))
+    (unless wd
+      (error 'datetime-parse-error :input token :message "bad BYDAY weekday"))
+    (if (cl:zerop cut)
+        wd
+        (cons (%rrule-int token (subseq token 0 cut) :signed t :min -53 :max 53) wd))))
 
-(defun %parse-int-list (s)
-  (mapcar #'parse-integer (split-sequence #\, s)))
+(defun %parse-int-list (input s &rest keys &key signed min max)
+  "Comma-separated integers, each checked as by %RRULE-INT; duplicates dropped."
+  (declare (ignore signed min max))
+  (remove-duplicates (mapcar (lambda (token) (apply #'%rrule-int input token keys))
+                             (split-sequence #\, s))
+                     :from-end t))
 
 (defun split-sequence (delim string)
   (let ((acc '()) (start 0) (n (length string)))
@@ -866,6 +898,9 @@ Values: number emitted, RD of the last one (or NIL)."
             when (and (cl:>= (length trimmed) 8)
                       (string-equal "DTSTART" trimmed :end2 7))
               do (let ((colon (position #\: trimmed)))
+                   (unless colon
+                     (error 'datetime-parse-error :input string
+                                                  :message "DTSTART line needs a colon"))
                    (setf dtstart (%parse-rfc-date (subseq trimmed (cl:1+ colon)))))
             when (and (cl:>= (length trimmed) 6)
                       (string-equal "RRULE:" trimmed :end2 6))
@@ -874,56 +909,76 @@ Values: number emitted, RD of the last one (or NIL)."
       (setf body (subseq body 6)))
     (values body dtstart)))
 
-(defun parse-rrule (string &key from)
-  "Parse an RFC 5545 RECUR value (`FREQ=…`) or a DTSTART/RRULE block.
-   Date-level only. HOURLY / BYHOUR / BYYEARDAY / BYWEEKNO → UNSUPPORTED-RECURRENCE.
-   COUNT and UNTIL together → DATETIME-ARITHMETIC-ERROR."
+(defun %parse-rrule-fields (string from)
+  "Values: freq interval count until wkst weekdays monthdays months setpos start."
   (multiple-value-bind (body dtstart) (%rrule-parts string)
     (let ((freq nil) (interval 1) (count nil) (until nil) (wkst 1)
           (weekdays '()) (monthdays '()) (months '()) (setpos '())
-          (start (or from dtstart)))
-      (dolist (part (split-sequence #\; body))
-        (when (plusp (length part))
-          (let ((eq (position #\= part)))
-            (unless eq
-              (error 'datetime-parse-error :input string :message "RRULE part missing ="))
-            (let ((key (string-upcase (subseq part 0 eq)))
-                  (val (subseq part (cl:1+ eq))))
-              (cond
-                ((string= key "FREQ")
-                 (setf freq (cond ((string-equal val "DAILY") :daily)
-                                  ((string-equal val "WEEKLY") :weekly)
-                                  ((string-equal val "MONTHLY") :monthly)
-                                  ((string-equal val "YEARLY") :yearly)
-                                  (t (error 'unsupported-recurrence :input string
-                                            :message (format nil "FREQ=~a (date-level only)" val))))))
-                ((string= key "INTERVAL") (setf interval (parse-integer val)))
-                ((string= key "COUNT") (setf count (parse-integer val)))
-                ((string= key "UNTIL") (setf until (%parse-rfc-date val)))
-                ((string= key "WKST")
-                 (setf wkst (or (cdr (assoc val *rfc-weekdays* :test #'string-equal))
-                                (error 'datetime-parse-error :input val :message "bad WKST"))))
-                ((string= key "BYDAY")
-                 (setf weekdays (mapcar #'%parse-byday (split-sequence #\, val))))
-                ((string= key "BYMONTHDAY") (setf monthdays (%parse-int-list val)))
-                ((string= key "BYMONTH") (setf months (%parse-int-list val)))
-                ((string= key "BYSETPOS") (setf setpos (%parse-int-list val)))
-                ((string= key "DTSTART") (setf start (%parse-rfc-date val)))
-                ((member key '("BYHOUR" "BYMINUTE" "BYSECOND" "BYYEARDAY" "BYWEEKNO")
-                         :test #'string=)
-                 (error 'unsupported-recurrence :input string
-                        :message (format nil "~a not supported (date-level recurrence)" key)))
-                (t (error 'datetime-parse-error :input string
-                          :message (format nil "unknown RRULE part ~a" key))))))))
-      (unless freq
-        (error 'datetime-parse-error :input string :message "FREQ is required"))
-      (when (and weekdays (some #'consp weekdays)
-                 (not (member freq '(:monthly :yearly))))
-        (error 'datetime-parse-error :input string
-               :message "BYDAY ordinals are only legal with MONTHLY or YEARLY"))
-      (%make-recurrence freq :every interval :from start :until until :count count
-                        :weekdays (or weekdays nil) :monthdays (or monthdays nil)
-                        :months (or months nil) :setpos setpos :week-start wkst))))
+          (start (or from dtstart)) (seen '()))
+      (flet ((fail (message) (error 'datetime-parse-error :input string :message message)))
+        (dolist (part (split-sequence #\; body))
+          (when (plusp (length part))
+            (let ((eq (position #\= part)))
+              (unless eq (fail "RRULE part missing ="))
+              (let ((key (string-upcase (subseq part 0 eq)))
+                    (val (subseq part (cl:1+ eq))))
+                (when (member key seen :test #'string=)
+                  (fail (format nil "~a given twice" key)))
+                (push key seen)
+                (cond
+                  ((string= key "FREQ")
+                   (setf freq (cond ((string-equal val "DAILY") :daily)
+                                    ((string-equal val "WEEKLY") :weekly)
+                                    ((string-equal val "MONTHLY") :monthly)
+                                    ((string-equal val "YEARLY") :yearly)
+                                    (t (error 'unsupported-recurrence :input string
+                                                                      :message (format nil "FREQ=~a (date-level only)" val))))))
+                  ((string= key "INTERVAL") (setf interval (%rrule-int string val)))
+                  ((string= key "COUNT") (setf count (%rrule-int string val)))
+                  ((string= key "UNTIL") (setf until (%parse-rfc-date val)))
+                  ((string= key "WKST")
+                   (setf wkst (or (cdr (assoc val *rfc-weekdays* :test #'string-equal))
+                                  (fail "bad WKST"))))
+                  ((string= key "BYDAY")
+                   (setf weekdays (remove-duplicates
+                                   (mapcar #'%parse-byday (split-sequence #\, val))
+                                   :test #'equal :from-end t)))
+                  ((string= key "BYMONTHDAY")
+                   (setf monthdays (%parse-int-list string val :signed t :min -31 :max 31)))
+                  ((string= key "BYMONTH")
+                   (setf months (%parse-int-list string val :min 1 :max 12)))
+                  ((string= key "BYSETPOS")
+                   (setf setpos (%parse-int-list string val :signed t :min -366 :max 366)))
+                  ((string= key "DTSTART") (setf start (%parse-rfc-date val)))
+                  ((member key '("BYHOUR" "BYMINUTE" "BYSECOND" "BYYEARDAY" "BYWEEKNO")
+                           :test #'string=)
+                   (error 'unsupported-recurrence :input string
+                                                  :message (format nil "~a not supported (date-level recurrence)" key)))
+                  (t (fail (format nil "unknown RRULE part ~a" key))))))))
+        (unless freq (fail "FREQ is required"))
+        (when (some #'consp weekdays)
+          (unless (member freq '(:monthly :yearly))
+            (fail "BYDAY ordinals are only legal with MONTHLY or YEARLY"))
+          (let ((limit (if (eq freq :monthly) 5 53)))
+            (dolist (w weekdays)
+              (when (and (consp w) (cl:> (abs (car w)) limit))
+                (fail (format nil "BYDAY ordinal ~d out of range for ~a" (car w) freq))))))
+        (values freq interval count until wkst weekdays monthdays months setpos start)))))
+
+(defun parse-rrule (string &key from)
+  "Parse an RFC 5545 RECUR value (`FREQ=…`) or a DTSTART/RRULE block.
+   Date-level only. HOURLY / BYHOUR / BYYEARDAY / BYWEEKNO → UNSUPPORTED-RECURRENCE.
+   Malformed text, out-of-range values (COUNT and INTERVAL ≥ 1, BYMONTH 1..12,
+   BYMONTHDAY ±1..31, BYSETPOS ±1..366, BYDAY ordinal ±1..5 MONTHLY / ±1..53
+   YEARLY, valid dates) and repeated parts → DATETIME-PARSE-ERROR. Repeated
+   values in a BY list count once.
+   COUNT and UNTIL together → DATETIME-ARITHMETIC-ERROR."
+  (multiple-value-bind (freq interval count until wkst weekdays monthdays months setpos start)
+      (%wrap-parse-errors (string)
+        (%parse-rrule-fields string from))
+    (%make-recurrence freq :every interval :from start :until until :count count
+                           :weekdays weekdays :monthdays monthdays
+                           :months months :setpos setpos :week-start wkst)))
 
 (defun %rfc-weekday (n)
   (car (rassoc n *rfc-weekdays*)))

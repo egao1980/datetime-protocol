@@ -103,4 +103,27 @@
   (let ((i (zoned-moment-to-instant
             (moment-in-zone (make-moment (make-date 1994 11 6) (make-time-of-day 8 49 37)) +utc+))))
     (ok (string= "Sun, 06 Nov 1994 08:49:37 GMT" (print-http-date i)))
-    (ok (value= i (parse-http-date "Sun, 06 Nov 1994 08:49:37 GMT")))))
+    (ok (value= i (parse-http-date "Sun, 06 Nov 1994 08:49:37 GMT"))))
+  (dolist (s (list "Thu, 01 Jan 1970 00:00:00 GMT" "Tue, 29 Feb 2000 23:59:59 GMT"
+                   "Fri, 31 Dec 9999 23:59:59 GMT" "Mon, 23 Nov 2026 21:04:05 GMT"))
+    (ok (string= s (print-http-date (parse-http-date s))) s)))
+
+(defparameter *bad-http-dates*
+  (list "Sun, 06 Nov 1994 08:49:37 PST" "Sun, 06 Nov 1994 08:49:37 +0500"
+        "Sun, 06 Nov 1994 08:49:37" "Sun, 06 Nov 1994 08:49:37 GMT "
+        "Sun, 31 Feb 1994 08:49:37 GMT" "Sun, 00 Nov 1994 08:49:37 GMT"
+        "Xyz, 06 Nov 1994 08:49:37 GMT" "Mon, 06 Nov 1994 08:49:37 GMT"
+        "Sun, 06 Nov 1994 08:49:37junk GMT" "06 Nov 1994 08:49:37 GMT"
+        "Sun, +6 Nov -1994 08:49:37 GMT" "Sun, 6 Nov 1994 08:49:37 GMT"
+        "Sun, 06 Nov 94 08:49:37 GMT" "Sun, 06 Nov 01994 08:49:37 GMT"
+        "Sun, 06 Xyz 1994 08:49:37 GMT" "Sun, 06 Nov 1994 24:00:00 GMT"
+        "Sun, 06 Nov 1994 08:60:00 GMT" "Sun, 06 Nov 1994 8:49:37 GMT"
+        "Sun,  06 Nov 1994 08:49:37 GMT" ""
+        (concatenate 'string "Sun, " (string (code-char #x666)) (string (code-char #x666))
+                     " Nov 1994 08:49:37 GMT")
+        "Sun, 06 Nov 12345678901234567890123 08:49:37 GMT")
+  "#29: each signals DATETIME-PARSE-ERROR (RFC 9110 IMF-fixdate only).")
+
+(deftest parse-http-date-rejects-malformed
+  (dolist (s *bad-http-dates*)
+    (ok (signals (parse-http-date s) 'datetime-parse-error) s)))

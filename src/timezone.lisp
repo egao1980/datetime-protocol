@@ -190,17 +190,25 @@ earlier later) — see MOMENT-IN-ZONE for how to resolve gaps/overlaps."))
 (defmethod zone-local-info ((zone named-zone) moment)
   (%named-zone-resolve zone (%naive-seconds-from-moment moment)))
 
-(defun moment-in-zone (moment zone &key (on-gap :later) (on-overlap :earlier))
+(defun moment-in-zone (moment zone &key (on-gap :earlier) (on-overlap :earlier))
   "Build a ZONED-MOMENT for MOMENT interpreted as wall-clock time in ZONE.
-ON-GAP/ON-OVERLAP (:EARLIER :LATER :STRICT) resolve DST gaps (nonexistent
-local times) and overlaps (ambiguous local times); :STRICT signals
-NONEXISTENT-LOCAL-TIME / AMBIGUOUS-LOCAL-TIME."
+ON-GAP / ON-OVERLAP pick the offset for a DST gap (a skipped local time) or
+overlap (a repeated one): :EARLIER the offset in force before the change,
+:LATER the one after; :STRICT signals NONEXISTENT-LOCAL-TIME /
+AMBIGUOUS-LOCAL-TIME. The defaults match java.time, Python zoneinfo (fold=0)
+and RFC 5545: a gap time moves later by the length of the gap (New York
+02:30 on a spring-forward day gives 03:30-04:00), an overlap takes the first
+of the two instants. A gap result is normalised, so its fields agree with
+ZONE at its instant (:LATER gives 01:30-05:00 there)."
   (multiple-value-bind (kind earlier later) (zone-local-info zone moment)
     (ecase kind
       (:normal (make-zoned-moment moment earlier zone))
       (:gap (ecase on-gap
-              (:earlier (make-zoned-moment moment earlier zone))
-              (:later (make-zoned-moment moment later zone))
+              ((:earlier :later)
+               (instant-in-zone
+                (zoned-moment-to-instant
+                 (make-zoned-moment moment (if (eq on-gap :earlier) earlier later) zone))
+                zone))
               (:strict (error 'nonexistent-local-time :moment moment))))
       (:overlap (ecase on-overlap
                   (:earlier (make-zoned-moment moment earlier zone))
@@ -263,7 +271,7 @@ ZONE-NOT-FOUND if tzdata is unavailable or the abbreviation is unknown."
 ;;; --- WITH-FIELDS for ZONED-MOMENT (generic defined in chronology.lisp) ---
 
 (defmethod with-fields ((zm zoned-moment) &key year month day hour minute second nano
-                                             (overflow :error) (on-gap :later) (on-overlap :earlier))
+                                             (overflow :error) (on-gap :earlier) (on-overlap :earlier))
   (moment-in-zone
    (with-fields (zoned-moment-moment zm)
      :year year :month month :day day :hour hour :minute minute :second second :nano nano

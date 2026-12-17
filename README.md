@@ -53,8 +53,12 @@ Time zones work with just `+utc+`/fixed offsets out of the box; loading [`cl-sta
 ```lisp
 (asdf:load-system "cl-stack-tzdata")
 (moment-in-zone (parse-moment "2024-03-10T02:30:00") (resolve-zone-id "America/New_York"))
-;; => NONEXISTENT-LOCAL-TIME by default (spring-forward gap); pass :on-gap :later/:earlier to resolve
+;; => #<ZONED-MOMENT 2024-03-10T03:30:00-04:00>  ; gap: moved later by its length (java.time, zoneinfo fold=0)
+(moment-in-zone (parse-moment "2024-03-10T02:30:00") (resolve-zone-id "America/New_York") :on-gap :strict)
+;; => NONEXISTENT-LOCAL-TIME
 ```
+
+`:on-gap` / `:on-overlap` pick the offset in force before (`:earlier`, the default for both) or after (`:later`) the change, or signal (`:strict`). A gap result is normalised: its fields agree with the zone, so `:later` above gives `01:30:00-05:00`. Gap and overlap results are checked against `java.time` in `data/tests/zone-gap-gold.sexp` (`java scripts/GenerateZoneGapGold.java`; `uv run scripts/check_zone_gap_gold.py` cross-checks Python zoneinfo).
 
 ## Calendars
 
@@ -131,7 +135,7 @@ Conversion / festival gold (CPython, dateutil, pyluach, Kuwaiti JDN, 内閣府, 
 
 ## Recurrence / events
 
-Date-level `schedule` protocol: `occurrence-p`, `map-occurrences` (half-open `[from, to)`), `next-occurrence`, `previous-occurrence`. RFC 5545 RECUR is interchange (`parse-rrule` / `print-rrule`), not the DX. HOURLY / BYHOUR / BYYEARDAY / BYWEEKNO signal `unsupported-recurrence`. COUNT xor UNTIL. `FREQ=YEARLY;BYDAY=2FR` is the 2nd Friday of the **year** ([errata 3779](https://www.rfc-editor.org/errata/eid3779)).
+Date-level `schedule` protocol: `occurrence-p`, `map-occurrences` (half-open `[from, to)`), `next-occurrence`, `previous-occurrence`. RFC 5545 RECUR is interchange (`parse-rrule` / `print-rrule`), not the DX. HOURLY / BYHOUR / BYYEARDAY / BYWEEKNO signal `unsupported-recurrence`. COUNT xor UNTIL. Malformed or out-of-range parts (COUNT / INTERVAL < 1, BYMONTH 13, BYMONTHDAY 0, bad dates, a repeated part) signal `datetime-parse-error`; repeated BY values count once. `FREQ=YEARLY;BYDAY=2FR` is the 2nd Friday of the **year** ([errata 3779](https://www.rfc-editor.org/errata/eid3779)).
 
 `next-occurrence` on a recurrence walks the rule to its COUNT / UNTIL (no fixed window); a rule silent for INTERVAL × 400 years returns NIL. `schedule-union` / `schedule-except` take `:count` without `:to`: dates merge in order, duplicates count once, excluded dates are skipped.
 
