@@ -24,6 +24,14 @@ restarts set up in BODY stay live for outer handlers."
   (:report (lambda (c s)
              (format s "datetime arithmetic error~@[: ~a~]" (datetime-error-message c)))))
 
+(define-condition invalid-date (datetime-arithmetic-error)
+  ((year :initarg :year :reader invalid-date-year)
+   (month :initarg :month :reader invalid-date-month)
+   (day :initarg :day :reader invalid-date-day))
+  (:report (lambda (c stream)
+             (format stream "Invalid Gregorian date ~D-~2,'0D-~2,'0D"
+                     (invalid-date-year c) (invalid-date-month c) (invalid-date-day c)))))
+
 (define-condition zone-not-found (datetime-error)
   ((zone-id :initarg :zone-id :reader zone-not-found-zone-id :initform nil))
   (:report (lambda (c s)

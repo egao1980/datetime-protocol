@@ -92,7 +92,19 @@ for other chronologies."))
   (make-instance 'date :rd rd))
 
 (defun make-date (year month day)
-  "Build a DATE from a proleptic Gregorian YEAR/MONTH/DAY."
+  "Build a proleptic Gregorian DATE. Invalid fields signal INVALID-DATE.
+Invoke NORMALIZE-DATE to carry overflow as in earlier releases."
+  (check-type year integer)
+  (check-type month integer)
+  (check-type day integer)
+  (unless (and (cl:<= 1 month 12)
+               (cl:<= 1 day (days-in-gregorian-month year month)))
+    (restart-case (error 'invalid-date :year year :month month :day day)
+      (normalize-date ()
+        :report "Normalize the fields and carry excess days into adjacent months."
+        ;; The old month table maps month zero to January of the same year.
+        (multiple-value-setq (year month)
+                             (%normalize-year-month year (if (zerop month) 1 month))))))
   (date-from-rd (fixed-from-date +gregorian+ year month day)))
 
 (defun date-year (d) (nth-value 0 (date-from-fixed +gregorian+ (date-rd d))))

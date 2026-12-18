@@ -26,6 +26,29 @@
   (ok (= 28 (days-in-gregorian-month 1900 2)))
   (ok (= 28 (days-in-gregorian-month 2023 2))))
 
+(deftest make-date-checks-fields
+  (ok (cl:= 29 (date-day (make-date 2000 2 29))))
+  (dolist (fields '((1900 2 29) (2026 2 31) (2026 4 31) (2026 13 1) (2026 0 1) (2026 1 0)))
+    (ok (signals (apply #'make-date fields) 'invalid-date))))
+
+(deftest make-date-normalization
+  (dolist (example '(((2026 2 31) (2026 3 3))
+                     ((2026 13 1) (2027 1 1))
+                     ((2026 0 1) (2026 1 1))
+                     ((2026 1 0) (2025 12 31))
+                     ((2026 25 1) (2028 1 1))))
+    (destructuring-bind (fields expected) example
+      (let (reported)
+        (handler-bind ((invalid-date
+                         (lambda (c)
+                           (setf reported (list (invalid-date-year c)
+                                                (invalid-date-month c)
+                                                (invalid-date-day c)))
+                           (invoke-restart (find-restart 'normalize-date c)))))
+          (let ((date (apply #'make-date fields)))
+            (ok (equal fields reported))
+            (ok (value= date (apply #'make-date expected)))))))))
+
 (deftest gregorian-weekday
   ;; 1970-01-01 is a Thursday (Python weekday()==3, Mon=0); this protocol's
   ;; DATE-DAY-OF-WEEK is Mon=1..Sun=7, so Thursday == 4.
