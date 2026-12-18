@@ -67,6 +67,18 @@
                  (occurrences (parse-rrule (print-rrule s) :from (%d 2024 1 1))
                               :count 4)))))
 
+(deftest print-rrule-constructor-counts
+  (let ((start (%d 2026 1 1)))
+    (dolist (constructor (list #'daily #'weekly #'monthly #'yearly))
+      (let ((empty (funcall constructor :from start :count 0)))
+        (ok (null (occurrences empty)))
+        (ok (signals (print-rrule empty) 'datetime-arithmetic-error)))
+      (let* ((rule (funcall constructor :from start :count 2))
+             (text (print-rrule rule))
+             (parsed (parse-rrule text :from start)))
+        (ok (string= text (print-rrule parsed)))
+        (ok (%dates= (occurrences rule) (occurrences parsed :count 3)))))))
+
 (deftest parse-rrule-dtstart-block
   (let ((s (parse-rrule (format nil "DTSTART:20240101~%RRULE:FREQ=DAILY;COUNT=3"))))
     (ok (value= (%d 2024 1 1) (schedule-origin s)))
