@@ -9,6 +9,11 @@
    #:datetime-parse-error
    #:datetime-parse-error-input
    #:datetime-arithmetic-error
+   #:invalid-date
+   #:invalid-date-year
+   #:invalid-date-month
+   #:invalid-date-day
+   #:normalize-date
    #:zone-not-found
    #:zone-not-found-zone-id
    #:ambiguous-zone-abbreviation

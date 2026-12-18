@@ -60,6 +60,16 @@ Time zones work with just `+utc+`/fixed offsets out of the box; loading [`cl-sta
 
 `:on-gap` / `:on-overlap` pick the offset in force before (`:earlier`, the default for both) or after (`:later`) the change, or signal (`:strict`). A gap result is normalised: its fields agree with the zone, so `:later` above gives `01:30:00-05:00`. Gap and overlap results are checked against `java.time` in `data/tests/zone-gap-gold.sexp` (`java scripts/GenerateZoneGapGold.java`; `uv run scripts/check_zone_gap_gold.py` cross-checks Python zoneinfo).
 
+### Invalid Gregorian dates
+
+Starting with 0.9.0, `make-date` signals `invalid-date` (a `datetime-arithmetic-error`) for a month outside 1–12 or a day outside that month. Its readers are `invalid-date-year`, `invalid-date-month` and `invalid-date-day`. To request the previous rollover behavior, invoke the `normalize-date` restart. For compatibility, month zero maps to January of the supplied year.
+
+```lisp
+(handler-bind ((invalid-date (lambda (c)
+                               (invoke-restart (find-restart 'normalize-date c)))))
+  (make-date 2026 2 31))  ; => #<DATE 2026-03-03>
+```
+
 ## Calendars
 
 `datetime-protocol/calendars` adds enough of the Hebrew, Islamic, and Easter computus to drive holiday rules:
