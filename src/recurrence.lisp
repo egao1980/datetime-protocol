@@ -989,29 +989,34 @@ PARSE-RRULE once FREQ is known."
       (%rfc-weekday spec)))
 
 (defun print-rrule (schedule)
-  "RFC 5545 RECUR text for a RECURRENCE. Other schedule kinds signal."
+  "Return RECUR text for a recurrence. Signal DATETIME-ARITHMETIC-ERROR
+for other schedules or a zero count, which PARSE-RRULE cannot represent."
   (unless (recurrencep schedule)
     (error 'datetime-arithmetic-error
            :message "PRINT-RRULE only applies to RECURRENCE (not compounds / events)"))
-  (with-output-to-string (o)
-    (format o "FREQ=~a" (ecase (recurrence-freq schedule)
-                          (:daily "DAILY") (:weekly "WEEKLY")
-                          (:monthly "MONTHLY") (:yearly "YEARLY")))
-    (unless (cl:= 1 (recurrence-interval schedule))
-      (format o ";INTERVAL=~d" (recurrence-interval schedule)))
-    (when (recurrence-count schedule)
-      (format o ";COUNT=~d" (recurrence-count schedule)))
-    (when (recurrence-until schedule)
-      (let ((d (recurrence-until schedule)))
-        (format o ";UNTIL=~4,'0d~2,'0d~2,'0d"
-                (date-year d) (date-month d) (date-day d))))
-    (unless (cl:= 1 (recurrence-week-start schedule))
-      (format o ";WKST=~a" (%rfc-weekday (recurrence-week-start schedule))))
-    (when (recurrence-weekdays schedule)
-      (format o ";BYDAY=~{~a~^,~}" (mapcar #'%format-byday (recurrence-weekdays schedule))))
-    (when (recurrence-monthdays schedule)
-      (format o ";BYMONTHDAY=~{~d~^,~}" (recurrence-monthdays schedule)))
-    (when (recurrence-months schedule)
-      (format o ";BYMONTH=~{~d~^,~}" (recurrence-months schedule)))
-    (when (recurrence-setpos schedule)
-      (format o ";BYSETPOS=~{~d~^,~}" (recurrence-setpos schedule)))))
+  (let ((count (recurrence-count schedule))
+        (until (recurrence-until schedule)))
+    (when (eql count 0)
+      (error 'datetime-arithmetic-error
+             :message "Cannot print an empty recurrence as an RRULE: COUNT must be positive"))
+    (with-output-to-string (out)
+      (format out "FREQ=~a" (ecase (recurrence-freq schedule)
+                              (:daily "DAILY") (:weekly "WEEKLY")
+                              (:monthly "MONTHLY") (:yearly "YEARLY")))
+      (unless (cl:= 1 (recurrence-interval schedule))
+        (format out ";INTERVAL=~d" (recurrence-interval schedule)))
+      (when count
+        (format out ";COUNT=~d" count))
+      (when until
+        (format out ";UNTIL=~4,'0d~2,'0d~2,'0d"
+                (date-year until) (date-month until) (date-day until)))
+      (unless (cl:= 1 (recurrence-week-start schedule))
+        (format out ";WKST=~a" (%rfc-weekday (recurrence-week-start schedule))))
+      (flet ((write-integers (name items)
+               (when items
+                 (format out ";~a=~{~d~^,~}" name items))))
+        (when (recurrence-weekdays schedule)
+          (format out ";BYDAY=~{~a~^,~}" (mapcar #'%format-byday (recurrence-weekdays schedule))))
+        (write-integers "BYMONTHDAY" (recurrence-monthdays schedule))
+        (write-integers "BYMONTH" (recurrence-months schedule))
+        (write-integers "BYSETPOS" (recurrence-setpos schedule))))))
