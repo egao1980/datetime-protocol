@@ -36,7 +36,7 @@
                (:file "event-schedules")))
 
 (defsystem "datetime-protocol/tests"
-  :depends-on ("datetime-protocol" "datetime-protocol/calendars" "rove")
+  :depends-on ("datetime-protocol" "datetime-protocol/calendars" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
