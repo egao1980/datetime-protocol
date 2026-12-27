@@ -60,6 +60,19 @@ Time zones work with just `+utc+`/fixed offsets out of the box; loading [`cl-sta
 
 `:on-gap` / `:on-overlap` pick the offset in force before (`:earlier`, the default for both) or after (`:later`) the change, or signal (`:strict`). A gap result is normalised: its fields agree with the zone, so `:later` above gives `01:30:00-05:00`. Gap and overlap results are checked against `java.time` in `data/tests/zone-gap-gold.sexp` (`java scripts/GenerateZoneGapGold.java`; `uv run scripts/check_zone_gap_gold.py` cross-checks Python zoneinfo).
 
+### Dates a zone left out
+
+A `date` has no zone, so it can't tell that a day never happened somewhere. `local-date-exists-p` (0.10.0) asks a zone:
+
+```lisp
+(local-date-exists-p (make-date 2011 12 30) (resolve-zone-id "Pacific/Apia"))       ; => NIL, Samoa crossed the date line
+(local-date-exists-p (make-date 2011 12 30) (resolve-zone-id "Pacific/Pago_Pago"))  ; => T
+```
+
+A date counts when any part of it happened, so a DST gap at midnight does not remove it. Nothing else changes: `moment-in-zone` still moves 30 December 12:00 in Samoa to 31 December 12:00 (or signals with `:on-gap :strict`), and date arithmetic knows no zone.
+
+java.time and Python zoneinfo agree on the dates (every one a zone in TZDB 2026e left out: `data/tests/skipped-date-gold.sexp`, `java scripts/GenerateSkippedDateGold.java`, `uv run scripts/check_skipped_date_gold.py`). Neither has this question, and they differ in what they do with such a date: `LocalDate.atStartOfDay(zone)` and `ZonedDateTime.of` move to 31 December; a Python `datetime` keeps 30 December and moves only when converted to another zone and back.
+
 ### Invalid Gregorian dates
 
 Starting with 0.9.0, `make-date` signals `invalid-date` (a `datetime-arithmetic-error`) for a month outside 1–12 or a day outside that month. Its readers are `invalid-date-year`, `invalid-date-month` and `invalid-date-day`. To request the previous rollover behavior, invoke the `normalize-date` restart. For compatibility, month zero maps to January of the supplied year.
