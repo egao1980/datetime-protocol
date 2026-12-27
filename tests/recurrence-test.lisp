@@ -395,3 +395,38 @@
   (let ((s (yearly :on '(:month 2 :day 29) :every 4 :count 3 :from (%d 2025 2 28))))
     (ok (null (occurrences s)) "silence cap")
     (ok (null (occurrences s :to (%d 2030 1 1))) "stops at :to despite rule COUNT")))
+
+(deftest sparse-and-silent-schedules
+  (flet ((feb-29-p (date) (and (= 2 (date-month date)) (= 29 (date-day date)))))
+    (let ((s (predicate-schedule #'feb-29-p)))
+      (ok (value= (%d 2028 2 29) (next-occurrence s (%d 2026 1 1))))
+      (ok (value= (%d 2104 2 29) (next-occurrence s (%d 2096 3 1))))
+      (ok (value= (%d 2096 2 29) (previous-occurrence s (%d 2104 2 29)))))
+    (let ((s (function-schedule
+              (lambda (from to) (occurrences (predicate-schedule #'feb-29-p)
+                                             :from from :to to)))))
+      (ok (value= (%d 2028 2 29) (next-occurrence s (%d 2026 1 1))))))
+  (let ((never (predicate-schedule (constantly nil)))
+        (pole (event-schedule (location 90d0 0d0 :zone 0 :name "North Pole") :sunrise)))
+    (ok (null (occurrences never :from (%d 2026 1 1) :count 3)))
+    (ok (null (next-occurrence never (%d 2026 1 1))))
+    (ok (null (previous-occurrence never (%d 2026 1 1))))
+    (ok (null (occurrences pole :from (%d 2026 1 1) :count 3)))
+    (ok (null (next-occurrence pole (%d 2026 1 1))))))
+
+;;; --- #40: COUNT without TO ends at COUNT or a long silence
+
+(deftest count-without-to-is-honoured
+  (let ((d (%d 2026 1 1))
+        (easter (event-schedule :computus :easter-western)))
+    (flet ((n (schedule count)
+             (length (occurrences schedule :from d :count count))))
+      (ok (= 25 (n easter 25)) "yearly event")
+      (ok (= 25 (n (offset-schedule easter -2) 25)) "offset over a yearly event")
+      (ok (= 25 (n (schedule-union easter) 25)))
+      (ok (= 500 (n (event-schedule +jerusalem+ :sunrise) 500)) "solar")
+      (ok (= 1000 (n (predicate-schedule (constantly t)) 1000)) "predicate")
+      (ok (= 500 (n (function-schedule
+                     (lambda (from to) (occurrences (daily) :from from :to to)))
+                    500))
+          "function"))))

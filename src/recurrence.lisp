@@ -46,7 +46,8 @@ COUNT is ignored; UNTIL is honoured."))
 (defgeneric map-occurrences (function schedule &key from to count)
   (:documentation "Call FUNCTION with each occurrence in order.
 FROM inclusive, TO exclusive (like INTERVAL). FUNCTION receives a DATE
-or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE."))
+or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE. With COUNT and no TO a
+method must end by itself when nothing more comes (here: 400 silent years)."))
 
 (defmethod map-occurrences :around (function schedule &key from to count)
   "A zero query limit never starts a walk, even on an unbounded schedule."
@@ -83,32 +84,30 @@ or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE."))
 
 (defmethod next-occurrence ((s schedule) after &key inclusive)
   (let ((from (%as-date after)))
-    (setf from (if inclusive from (date-from-rd (cl:1+ (date-rd from)))))
-    (map-occurrences (lambda (x) (return-from next-occurrence x))
-                     s :from from
-                       :to (date-from-rd (cl:+ (date-rd from) 400))
-                       :count 1)
-    nil))
-
-(defun %next-by-count (s after inclusive)
-  "First occurrence via MAP-OCCURRENCES :COUNT 1 and no :TO. Only for schedules
-whose walk ends by itself (rule COUNT / UNTIL, finite set, silence cap)."
-  (let ((from (%as-date after)))
     (unless inclusive (setf from (date-from-rd (cl:1+ (date-rd from)))))
-    (map-occurrences (lambda (x) (return-from %next-by-count x))
+    (map-occurrences (lambda (x) (return-from next-occurrence x))
                      s :from from :count 1)
     nil))
 
 (defmethod previous-occurrence ((s schedule) before &key inclusive)
-  (let* ((last nil)
-         (origin (schedule-origin s))
-         (end (%as-date before))
-         (end* (if inclusive (date-from-rd (cl:1+ (date-rd end))) end))
-         (from (or origin (date-from-rd (cl:- (date-rd end*) 400)))))
-    (when (and origin (cl:< (date-rd end*) (date-rd origin)))
-      (return-from previous-occurrence nil))
-    (map-occurrences (lambda (x) (setf last x)) s :from from :to end*)
+  ;; From the origin, or back in growing windows for at most 400 years.
+  (let* ((origin (schedule-origin s))
+         (day (date-rd (%as-date before)))
+         (hi (if inclusive (cl:1+ day) day))
+         (lowest (if origin (date-rd origin) (cl:- hi +gregorian-cycle-days+)))
+         (width (if origin (cl:- hi lowest) 400))
+         (last nil))
+    (loop while (and (null last) (cl:> hi lowest))
+          do (let ((lo (cl:max lowest (cl:- hi width))))
+               (map-occurrences (lambda (x) (setf last x)) s
+                                :from (date-from-rd lo) :to (date-from-rd hi))
+               (setf hi lo
+                     width (cl:min (cl:* 2 width) 36524))))
     last))
+
+(defconstant +gregorian-cycle-days+ 146097
+  "400 Gregorian years = 4800 months = 20871 weeks. Every date-level rule
+repeats after INTERVAL cycles, so a rule silent that long never fires again.")
 
 (defun %ensure-bound (schedule to count until rec-count)
   (if (or to count until rec-count)
@@ -122,6 +121,34 @@ whose walk ends by itself (rule COUNT / UNTIL, finite set, silence cap)."
         (use-until (date)
           :report "Supply an exclusive TO date"
           (values date count)))))
+
+(defun %walk-occurrences (function schedule from to count step)
+  "Call FUNCTION with SCHEDULE's occurrences in [FROM, TO), at most COUNT.
+STEP is (RD TO-RD) → occurrences of the period that starts at RD, in order, and
+the RD where the next period starts. Without TO the walk ends at COUNT, or
+after +GREGORIAN-CYCLE-DAYS+ with no occurrence."
+  (multiple-value-bind (to count) (%ensure-bound schedule to count nil nil)
+    (let* ((from (or from (schedule-origin schedule)
+                     (error 'unbounded-schedule :schedule schedule
+                                                :message "this schedule needs :from")))
+           (from-rd (date-rd from))
+           (to-rd (and to (date-rd to)))
+           (last from-rd)
+           (n 0))
+      (loop with rd = from-rd
+            until (if to-rd
+                      (cl:>= rd to-rd)
+                      (cl:> rd (cl:+ last +gregorian-cycle-days+)))
+            do (multiple-value-bind (found next) (funcall step rd to-rd)
+                 (dolist (x found)
+                   (let ((x-rd (date-rd (occurrence-date x))))
+                     (when (and (cl:>= x-rd from-rd)
+                                (or (null to-rd) (cl:< x-rd to-rd)))
+                       (funcall function x)
+                       (setf last x-rd)
+                       (when (and count (cl:>= (cl:incf n) count))
+                         (return-from %walk-occurrences nil)))))
+                 (setf rd next))))))
 
 ;;; --- event-schedule (extension point) ------------------------------------
 
@@ -422,10 +449,6 @@ Islamic fajr/isha accept :angle."))
                  (:yearly (%year-candidates r (date-year date))))))
          (some (lambda (d) (value= d date)) cands))))
 
-(defconstant +gregorian-cycle-days+ 146097
-  "400 Gregorian years = 4800 months = 20871 weeks. Every date-level rule
-repeats after INTERVAL cycles, so a rule silent that long never fires again.")
-
 (defun %walk-emit (fn rec date from-rd to-rd rule-left query-left)
   "COUNT on the rule is from START. Query COUNT is the window.
 Values: remaining pair, stop, and DATE's RD when it is an occurrence."
@@ -516,10 +539,6 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
                    for first-rd = (fixed-from-date +gregorian+ year 1 1)
                    until (done-p first-rd)
                    do (walk (%year-candidates r year))))))))))
-
-(defmethod next-occurrence ((r recurrence) after &key inclusive)
-  "Walks the rule itself: COUNT, UNTIL and INTERVAL end the search, not a fixed window."
-  (%next-by-count r after inclusive))
 
 ;;; constructors
 
@@ -630,9 +649,6 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
                    (or (null to-rd) (cl:< rd to-rd)))
           (funcall function d) (cl:incf n)
           (when (and count (cl:>= n count)) (return)))))))
-(defmethod next-occurrence ((s date-set) after &key inclusive)
-  (%next-by-count s after inclusive))
-
 (defclass compound-schedule (schedule)
   ((include :initarg :include :reader compound-include :initform '())
    (exclude :initarg :exclude :reader compound-exclude :initform '())))
@@ -704,9 +720,6 @@ Values: number emitted, RD of the last one (or NIL)."
                   until (or (cl:>= n count*)
                             (cl:> lo (cl:+ last +gregorian-cycle-days+)))))))))
 
-(defmethod next-occurrence ((s compound-schedule) after &key inclusive)
-  (%next-by-count s after inclusive))
-
 (defclass predicate-schedule (schedule)
   ((test :initarg :test :reader predicate-schedule-test)
    (origin :initarg :origin :initform nil :reader schedule-origin))
@@ -720,24 +733,12 @@ Values: number emitted, RD of the last one (or NIL)."
   (and (funcall (predicate-schedule-test s) date) t))
 
 (defmethod map-occurrences (function (s predicate-schedule) &key from to count)
-  (multiple-value-bind (to* count*)
-      (%ensure-bound s to count nil nil)
-    (let* ((start (or from (schedule-origin s)))
-           (end to*)
-           (n 0))
-      (unless start
-        (error 'unbounded-schedule :schedule s
-               :message "predicate-schedule needs :from"))
-      (unless (or end count*)
-        (error 'unbounded-schedule :schedule s
-               :message "predicate-schedule needs :to or :count"))
-      (loop for rd from (date-rd start)
-            until (or (and end (cl:>= rd (date-rd end)))
-                      (and count* (cl:>= n count*))
-                      (and (null end) (cl:> rd (cl:+ (date-rd start) 800))))
-            for d = (date-from-rd rd)
-            when (funcall (predicate-schedule-test s) d)
-              do (funcall function d) (cl:incf n)))))
+  (let ((test (predicate-schedule-test s)))
+    (%walk-occurrences function s from to count
+                       (lambda (rd to-rd)
+                         (declare (ignore to-rd))
+                         (let ((d (date-from-rd rd)))
+                           (values (and (funcall test d) (list d)) (cl:1+ rd)))))))
 
 (defclass function-schedule (schedule)
   ((mapper :initarg :mapper :reader function-schedule-mapper)
@@ -755,17 +756,15 @@ Values: number emitted, RD of the last one (or NIL)."
             :key #'occurrence-date :test #'value=)))
 
 (defmethod map-occurrences (function (s function-schedule) &key from to count)
-  (multiple-value-bind (to* count*)
-      (%ensure-bound s to count nil nil)
-    (let* ((n 0)
-           (from* (or from (schedule-origin s)))
-           (end (or to* (and from* (date-from-rd (cl:+ (date-rd from*) 400))))))
-      (unless (and from* end)
-        (error 'unbounded-schedule :schedule s
-               :message "function-schedule needs :from and :to (or :count)"))
-      (dolist (x (funcall (function-schedule-mapper s) from* end))
-        (funcall function x) (cl:incf n)
-        (when (and count* (cl:>= n count*)) (return))))))
+  ;; Without TO the mapper is asked for successive, growing windows.
+  (let ((width 400))
+    (%walk-occurrences function s from to count
+                       (lambda (rd to-rd)
+                         (let ((hi (or to-rd (cl:+ rd width))))
+                           (setf width (cl:min (cl:* 2 width) 36524))
+                           (values (funcall (function-schedule-mapper s)
+                                            (date-from-rd rd) (date-from-rd hi))
+                                   hi))))))
 
 (defclass offset-schedule (schedule)
   ((basis :initarg :basis :reader offset-schedule-basis)
