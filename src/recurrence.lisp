@@ -593,38 +593,42 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
     (t (error 'datetime-arithmetic-error
               :message (format nil "bad monthly :on ~s" on)))))
 
-(defun %parse-yearly-on (on start)
-  (labels ((one (clause)
+(defun %yearly-clauses (on start)
+  "The distinct clauses of a yearly :ON, each a list (month day weekday-spec)
+with NIL for a part left out."
+  (labels ((bad (x)
+             (error 'datetime-arithmetic-error
+                    :message (format nil "bad yearly :on ~s" x)))
+           (clause (x)
              (cond
-               ((annual-date-p clause)
-                (values (list (annual-date-month clause))
-                        (list (annual-date-day clause)) nil))
-               ((and (consp clause) (or (getf clause :month) (getf clause :day)
-                                        (getf clause :weekday)))
-                (values (let ((m (getf clause :month))) (and m (list m)))
-                        (let ((d (getf clause :day))) (and d (list d)))
-                        (let ((wd (getf clause :weekday)))
-                          (and wd (list (%weekday-spec
-                                         (if (getf clause :nth)
-                                             (list :weekday wd :nth (getf clause :nth))
-                                             wd)))))))
-               (t (error 'datetime-arithmetic-error
-                         :message (format nil "bad yearly :on ~s" clause))))))
+               ((annual-date-p x)
+                (list (annual-date-month x) (annual-date-day x) nil))
+               ((and (consp x) (keywordp (first x)))
+                (destructuring-bind (&key month day weekday nth &allow-other-keys) x
+                  (unless (or month day weekday) (bad x))
+                  (list month day
+                        (and weekday
+                             (%weekday-spec (if nth
+                                                (list :weekday weekday :nth nth)
+                                                weekday))))))
+               (t (bad x)))))
     (cond
       ((null on)
-       (if start (values (list (date-month start)) (list (date-day start)) nil)
-           (values nil nil nil)))
-      ((annual-date-p on) (one on))
-      ((and (consp on) (or (getf on :month) (getf on :day) (getf on :weekday)))
-       (one on))
-      ((and (consp on) (consp (car on)))
-       (let ((months '()) (mdays '()) (wds '()))
-         (dolist (c on)
-           (multiple-value-bind (m d w) (one c)
-             (setf months (append months m) mdays (append mdays d) wds (append wds w))))
-         (values months mdays wds)))
-      (t (error 'datetime-arithmetic-error
-                :message (format nil "bad yearly :on ~s" on))))))
+       (list (if start (list (date-month start) (date-day start) nil) (list nil nil nil))))
+      ((and (consp on) (not (keywordp (first on))))
+       (remove-duplicates (mapcar #'clause on) :test #'equal :from-end t))
+      (t (list (clause on))))))
+
+(defun %clause-product (clauses)
+  "The months, days and weekdays of one rule that means exactly CLAUSES, as three
+lists, or NIL: the clauses must be every combination of their values."
+  (let ((sets (loop for field in '(0 1 2)
+                    collect (remove-duplicates
+                             (mapcar (lambda (clause) (nth field clause)) clauses)
+                             :test #'equal :from-end t))))
+    (when (and (notany (lambda (set) (and (rest set) (member nil set))) sets)
+               (cl:= (length clauses) (reduce #'* sets :key #'length)))
+      (mapcar (lambda (set) (remove nil set)) sets))))
 
 (defun daily (&key (every 1) from until count on)
   (%make-recurrence :daily :every every :from from :until until :count count
@@ -640,9 +644,27 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
                       :monthdays mdays :weekdays wds :setpos setpos)))
 
 (defun yearly (&key on (every 1) from until count setpos)
-  (multiple-value-bind (months mdays wds) (%parse-yearly-on on from)
-    (%make-recurrence :yearly :every every :from from :until until :count count
-                      :months months :monthdays mdays :weekdays wds :setpos setpos)))
+  "ON is an ANNUAL-DATE, a clause (:month M :day D :weekday W :nth N), or a list
+of them. Clauses that no single rule can hold give a SCHEDULE-UNION of one rule
+each; COUNT, UNTIL and SETPOS belong to a single rule and signal there."
+  (let* ((clauses (%yearly-clauses on from))
+         (product (%clause-product clauses)))
+    (flet ((rule (months mdays wds)
+             (%make-recurrence :yearly :every every :from from :until until :count count
+                               :months months :monthdays mdays :weekdays wds
+                               :setpos setpos)))
+      (cond
+        (product (apply #'rule product))
+        ((or count until setpos)
+         (error 'datetime-arithmetic-error
+                :message (format nil "no single yearly rule holds :on ~s, so :count, ~
+                                      :until and :setpos do not apply; combine rules ~
+                                      with SCHEDULE-UNION"
+                                 on)))
+        (t (apply #'schedule-union
+                  (loop for clause in clauses
+                        collect (apply #'rule
+                                       (mapcar (lambda (x) (and x (list x))) clause)))))))))
 
 ;;; --- combinators / escape hatches ----------------------------------------
 

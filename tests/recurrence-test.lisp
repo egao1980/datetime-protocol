@@ -464,6 +464,34 @@
         "only :to: the year before")
     (ok (signals (occurrences feb-28 :from d) 'unbounded-schedule))))
 
+;;; --- #43: a list of yearly clauses keeps each month with its day
+
+(deftest yearly-with-several-clauses
+  (let ((d (%d 2026 1 1)) (to (%d 2027 1 1)))
+    (flet ((dates (on) (occurrences (yearly :on on :from d) :to to)))
+      (ok (%dates= (list (%d 2026 1 5) (%d 2026 3 20))
+                   (dates '((:month 1 :day 5) (:month 3 :day 20)))))
+      (ok (%dates= (list (%d 2026 1 5) (%d 2026 3 20))
+                   (dates (list (make-annual-date 1 5) (make-annual-date 3 20)))))
+      ;; 3rd Monday of January, last Monday of May
+      (ok (%dates= (list (%d 2026 1 19) (%d 2026 5 25))
+                   (dates '((:month 1 :weekday :monday :nth 3)
+                            (:month 5 :weekday :monday :nth -1)))))
+      (ok (%dates= (list (%d 2026 1 19) (%d 2026 3 20))
+                   (dates '((:month 1 :weekday :monday :nth 3) (:month 3 :day 20))))))
+    (testing "every combination of the values stays one rule"
+      (dolist (on '(((:month 1 :day 5) (:month 3 :day 5))
+                    ((:month 1 :day 5) (:month 1 :day 20))
+                    ((:month 1 :day 5) (:month 1 :day 20) (:month 3 :day 5) (:month 3 :day 20))
+                    ((:month 1 :day 5) (:month 1 :day 5))))
+        (ok (recurrencep (yearly :on on :from d :count 3)))))
+    (testing "rule limits need one rule"
+      (let ((on '((:month 1 :day 5) (:month 3 :day 20))))
+        (ok (signals (yearly :on on :from d :count 3) 'datetime-arithmetic-error))
+        (ok (signals (yearly :on on :from d :until to) 'datetime-arithmetic-error))
+        (ok (signals (yearly :on on :from d :setpos 1) 'datetime-arithmetic-error))))
+    (ok (signals (yearly :on '(5 20) :from d) 'datetime-arithmetic-error))))
+
 ;;; --- #40: COUNT without TO ends at COUNT or a long silence
 
 (deftest count-without-to-is-honoured
