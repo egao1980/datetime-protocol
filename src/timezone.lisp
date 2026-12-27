@@ -2,9 +2,9 @@
 
 ;;;; Timezone protocol. cl-stack-tzdata is an optional, soft dependency:
 ;;;; it is neither in :depends-on nor referenced by package-qualified
-;;;; symbols at read time. Instead we check (asdf:find-system :cl-stack-tzdata
-;;;; nil) at runtime and, when present, call into it via UIOP:SYMBOL-CALL so
-;;;; this file compiles cleanly whether or not that system is loaded.
+;;;; symbols at read time. A system that needs named zones depends on it; when
+;;;; its package is there at run time we call into it via UIOP:SYMBOL-CALL.
+;;;; Request code never runs an ASDF operation.
 ;;;;
 ;;;; Without cl-stack-tzdata, only +UTC+ and other FIXED-OFFSET-ZONEs work;
 ;;;; NAMED-ZONE lookups signal ZONE-NOT-FOUND.
@@ -53,21 +53,17 @@ ZONE-NAME at UNIX-SECONDS."))
   "The ambient TZ-REPOSITORY. Set by DEFAULT-TZ-REPOSITORY on first use.")
 
 (defun tzdata-available-p ()
-  (and (asdf:find-system :cl-stack-tzdata nil) t))
-
-(defun %ensure-tzdata-loaded ()
-  (let ((system (asdf:find-system :cl-stack-tzdata nil)))
-    (when system
-      (unless (asdf:component-loaded-p system)
-        (asdf:load-system system))
-      t)))
+  "True when cl-stack-tzdata is loaded. Nothing here loads it: a system that
+needs named zones lists it in :DEPENDS-ON."
+  (and (find-package :cl-stack-tzdata) t))
 
 (defun default-tz-repository ()
-  (or *tz-repository*
-      (setf *tz-repository*
-            (if (%ensure-tzdata-loaded)
-                (make-instance 'tzdata-tz-repository)
-                (make-instance 'minimal-tz-repository)))))
+  "*TZ-REPOSITORY*, or the tzdata one from the first call that finds
+cl-stack-tzdata loaded. The UTC-only fallback is not remembered."
+  (cond (*tz-repository*)
+        ((tzdata-available-p)
+         (setf *tz-repository* (make-instance 'tzdata-tz-repository)))
+        (t (make-instance 'minimal-tz-repository))))
 
 ;;; --- zone identities -------------------------------------------------------
 
@@ -250,7 +246,7 @@ takes both its first and its last second."
 cl-stack-tzdata's abbreviation index. Signals AMBIGUOUS-ZONE-ABBREVIATION if
 more than one zone remains after ZONE-HINTS/REGION filtering, or
 ZONE-NOT-FOUND if tzdata is unavailable or the abbreviation is unknown."
-  (unless (%ensure-tzdata-loaded)
+  (unless (tzdata-available-p)
     (error 'zone-not-found :zone-id abbreviation
            :message "cl-stack-tzdata is not loaded; abbreviations require it"))
   (multiple-value-bind (zone-name offset candidates)

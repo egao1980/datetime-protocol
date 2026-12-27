@@ -4,7 +4,6 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "locale-protocol" "0.3.0"))
-  :properties (:cl-repo (:ci (:with ("cl-stack-tzdata") :load-before-test ("cl-stack-tzdata"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -36,7 +35,9 @@
                (:file "event-schedules")))
 
 (defsystem "datetime-protocol/tests"
-  :depends-on ("datetime-protocol" "datetime-protocol/calendars" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
+  :depends-on ("datetime-protocol" "datetime-protocol/calendars"
+               (:version "cl-stack-tzdata" "2026.6.0.1")
+               (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
