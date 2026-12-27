@@ -111,6 +111,43 @@ scripts/GenerateZoneGapGold.java, cross-checked by check_zone_gap_gold.py.")
               (format nil "~a ~a (~(~a~)): java ~a, got ~a"
                       zone local kind result (print-rfc3339 zm))))))))
 
+(defparameter *skipped-date-gold*
+  (with-open-file (in (merge-pathnames "data/tests/skipped-date-gold.sexp"
+                                       (asdf:system-source-directory "datetime-protocol")))
+    (let ((*read-eval* nil))
+      (read in)))
+  "Every date a zone left out (:SKIPPED), and dates whose midnight falls into a
+gap but which have a later time (:KEPT), from java.time;
+scripts/GenerateSkippedDateGold.java, cross-checked by check_skipped_date_gold.py.")
+
+(deftest local-date-exists-samoa
+  "#21: Samoa went from 29 to 31 December 2011."
+  (ok (local-date-exists-p (make-date 2011 12 30) +utc+))
+  (ok (local-date-exists-p (make-date 2011 12 30) (make-fixed-offset-zone (* 14 3600))))
+  (when (tzdata-available-p)
+    (let ((apia (resolve-zone-id "Pacific/Apia")))
+      (ok (not (local-date-exists-p (make-date 2011 12 30) apia)))
+      (ok (local-date-exists-p (make-date 2011 12 29) apia))
+      (ok (local-date-exists-p (make-date 2011 12 31) apia)))
+    ;; Next door, the date was an ordinary Friday.
+    (ok (local-date-exists-p (make-date 2011 12 30) (resolve-zone-id "Pacific/Pago_Pago")))
+    ;; A date that happened twice exists: Kwajalein, 30 September 1969.
+    (ok (local-date-exists-p (make-date 1969 9 30) (resolve-zone-id "Pacific/Kwajalein")))))
+
+(deftest local-date-exists-java-gold
+  (when (tzdata-available-p)
+    (flet ((exists-p (zone date)
+             (local-date-exists-p date (resolve-zone-id zone))))
+      (loop for (zone text) in (getf *skipped-date-gold* :skipped)
+            for date = (parse-iso-date text)
+            do (ok (and (exists-p zone (- date (days 1)))
+                        (not (exists-p zone date))
+                        (exists-p zone (+ date (days 1))))
+                   (format nil "~a skipped ~a, and only that day" zone text)))
+      (loop for (zone text) in (getf *skipped-date-gold* :kept)
+            do (ok (exists-p zone (parse-iso-date text))
+                   (format nil "~a had a part of ~a" zone text))))))
+
 (deftest dst-fall-back-overlap
   (when (tzdata-available-p)
     ;; America/New_York: 2024-11-03 01:30 local happens twice (EDT then EST).

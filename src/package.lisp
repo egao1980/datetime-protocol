@@ -189,6 +189,7 @@
    #:zone-offset-for-instant
    #:zone-local-info
    #:moment-in-zone
+   #:local-date-exists-p
    #:zoned-moment-to-instant
    #:instant-in-zone
    #:resolve-zone-id

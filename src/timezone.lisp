@@ -216,6 +216,16 @@ ZONE at its instant (:LATER gives 01:30-05:00 there)."
                   (:strict (error 'ambiguous-local-time
                                   :moment moment :earlier-offset earlier :later-offset later)))))))
 
+(defun local-date-exists-p (date zone)
+  "False when ZONE left DATE out by moving across the date line, as Samoa
+(\"Pacific/Apia\") did with 30 December 2011. True when any part of DATE
+happened there, also when it happened twice. A gap that takes the whole day
+takes both its first and its last second."
+  (flet ((gap-at-p (time)
+           (eq :gap (zone-local-info zone (make-moment date time)))))
+    (not (and (gap-at-p +midnight+)
+              (gap-at-p (make-time-of-day 23 59 59))))))
+
 (defun zoned-moment-to-instant (zoned-moment)
   (let ((naive (%naive-seconds-from-moment (zoned-moment-moment zoned-moment))))
     (make-instant (cl:- naive (zoned-moment-offset-seconds zoned-moment))
