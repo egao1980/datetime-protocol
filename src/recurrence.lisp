@@ -229,6 +229,12 @@ Islamic fajr/isha accept :angle."))
          (error 'datetime-arithmetic-error
                 :message (format nil "unknown weekday ~s" weekday))))))
 
+(defun %first-day-of-week (locale)
+  "LOCALE's :FIRST-DAY-OF-WEEK. l10n-protocol owns that parameter; while nothing
+has registered it, weeks start on Monday (ISO 8601)."
+  (handler-case (locale-protocol:locale-parameter :first-day-of-week locale)
+    (locale-protocol:unknown-locale-parameter () :monday)))
+
 (defun week-start-rd (date wkst)
   (cl:- (date-rd date) (mod (cl:- (date-day-of-week date) wkst) 7)))
 
@@ -633,9 +639,14 @@ lists, or NIL: the clauses must be every combination of their values."
   (%make-recurrence :daily :every every :from from :until until :count count
                     :weekdays (and on (mapcar #'%weekday-spec (%as-list on)))))
 
-(defun weekly (&key (on :monday) (every 1) from until count (week-start :monday))
+(defun weekly (&key (on :monday) (every 1) from until count week-start locale)
+  "WEEK-START wins over LOCALE. With neither, weeks start on Monday (RFC 5545):
+a rule is stored data, so the current locale does not change it."
   (%make-recurrence :weekly :every every :from from :until until :count count
-                    :weekdays (%parse-weekly-on on) :week-start week-start))
+                    :weekdays (%parse-weekly-on on)
+                    :week-start (cond (week-start)
+                                      (locale (%first-day-of-week locale))
+                                      (t :monday))))
 
 (defun monthly (&key on (every 1) from until count setpos)
   (multiple-value-bind (mdays wds) (%parse-monthly-on on from)
