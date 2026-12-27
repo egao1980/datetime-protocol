@@ -446,6 +446,24 @@
         (ok (value= (%d 2025 12 31) (previous-occurrence s two-pm)))
         (ok (value= day (previous-occurrence s one :inclusive t)))))))
 
+;;; --- #42: annual-date is a schedule
+
+(deftest annual-date-schedule-protocol
+  (let ((feb-28 (make-annual-date 2 28))
+        (feb-29 (make-annual-date 2 29))
+        (d (%d 2026 6 1)))
+    (ok (schedulep feb-28))
+    (ok (null (schedule-origin feb-28)))
+    (ok (value= (%d 2027 2 28) (next-occurrence feb-28 d)))
+    (ok (value= (%d 2026 2 28) (previous-occurrence feb-28 d)))
+    (ok (value= (%d 2027 3 1) (next-occurrence (offset-schedule feb-28 1) d)))
+    (ok (value= (%d 2104 2 29) (next-occurrence feb-29 (%d 2096 3 1))))
+    (ok (value= (%d 2096 2 29) (previous-occurrence feb-29 (%d 2104 2 29))))
+    (ok (value= (%d 2027 2 28) (next-occurrence (schedule-union feb-29 feb-28) d)))
+    (ok (%dates= (list (%d 2025 2 28)) (occurrences feb-28 :to (%d 2026 1 1)))
+        "only :to: the year before")
+    (ok (signals (occurrences feb-28 :from d) 'unbounded-schedule))))
+
 ;;; --- #40: COUNT without TO ends at COUNT or a long silence
 
 (deftest count-without-to-is-honoured

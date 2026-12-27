@@ -242,11 +242,16 @@ MAKE-ZONED-MOMENT is the raw, unchecked constructor."))
 
 ;;; --- annual-date (recurring month/day, e.g. holidays/birthdays) -----------
 
-(defclass annual-date ()
+(defclass schedule ()
+  ()
+  (:documentation "Generates DATEs (or MOMENTs). Specialize OCCURRENCE-P and
+MAP-OCCURRENCES. Combinators and EVENT-SCHEDULE work on any subclass."))
+
+(defclass annual-date (schedule)
   ((month :initarg :month :reader annual-date-month :type (integer 1 12))
    (day :initarg :day :reader annual-date-day :type (integer 1 31)))
   (:documentation "A recurring MONTH/DAY with no year, e.g. a birthday or a
-fixed-date holiday."))
+fixed-date holiday. A SCHEDULE: 29 February occurs in leap years only."))
 
 (defun annual-date-p (x) (typep x 'annual-date))
 

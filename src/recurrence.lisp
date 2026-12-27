@@ -27,11 +27,6 @@
 
 ;;; --- protocol ------------------------------------------------------------
 
-(defclass schedule ()
-  ()
-  (:documentation "Generates DATEs (or MOMENTs). Specialize OCCURRENCE-P and
-MAP-OCCURRENCES. Combinators and EVENT-SCHEDULE work on any subclass."))
-
 (defun schedulep (x) (typep x 'schedule))
 
 (defgeneric occurrence-date (x)
@@ -819,23 +814,19 @@ Values: number emitted, RD of the last one (or NIL)."
        (cl:= (annual-date-day ad) (date-day date))))
 
 (defmethod map-occurrences (function (ad annual-date) &key from to count)
-  (unless (or from to count)
-    (%ensure-bound ad to count nil nil))
-  (unless (or from to)
-    (error 'unbounded-schedule :schedule ad :message "annual-date needs :from or :to"))
-  (let ((y0 (if from (date-year from) (cl:1- (date-year to))))
-        (y1 (cond (to (date-year to))
-                  ;; Feb 29 can skip 8 years (2096 → 2104).
-                  (count (cl:+ (date-year from) (cl:* 8 count)))
-                  (t (cl:1+ (date-year from)))))
-        (n 0))
-    (loop for year from y0 to y1
-          for d = (ignore-errors (annual-date-in-year ad year :overflow :error))
-          when (and d
-                    (or (null from) (cl:>= (date-rd d) (date-rd from)))
-                    (or (null to) (cl:< (date-rd d) (date-rd to))))
-            do (funcall function d) (cl:incf n)
-               (when (and count (cl:>= n count)) (return)))))
+  (%walk-occurrences
+   function ad
+   ;; Only TO: from the start of the year before.
+   (or from (and to (make-date (cl:1- (date-year to)) 1 1)))
+   to count
+   (lambda (rd to-rd)
+     (declare (ignore to-rd))
+     (let ((year (date-year (date-from-rd rd)))
+           (month (annual-date-month ad))
+           (day (annual-date-day ad)))
+       (values (and (cl:<= day (days-in-gregorian-month year month))
+                    (list (make-date year month day)))
+               (gregorian-year-start-rd (cl:1+ year)))))))
 
 ;;; --- RFC 5545 RECUR ------------------------------------------------------
 
