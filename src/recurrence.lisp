@@ -27,11 +27,6 @@
 
 ;;; --- protocol ------------------------------------------------------------
 
-(defclass schedule ()
-  ()
-  (:documentation "Generates DATEs (or MOMENTs). Specialize OCCURRENCE-P and
-MAP-OCCURRENCES. Combinators and EVENT-SCHEDULE work on any subclass."))
-
 (defun schedulep (x) (typep x 'schedule))
 
 (defgeneric occurrence-date (x)
@@ -46,7 +41,8 @@ COUNT is ignored; UNTIL is honoured."))
 (defgeneric map-occurrences (function schedule &key from to count)
   (:documentation "Call FUNCTION with each occurrence in order.
 FROM inclusive, TO exclusive (like INTERVAL). FUNCTION receives a DATE
-or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE."))
+or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE. With COUNT and no TO a
+method must end by itself when nothing more comes (here: 400 silent years)."))
 
 (defmethod map-occurrences :around (function schedule &key from to count)
   "A zero query limit never starts a walk, even on an unbounded schedule."
@@ -56,10 +52,14 @@ or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE."))
     (call-next-method)))
 
 (defgeneric next-occurrence (schedule after &key inclusive)
-  (:documentation "First occurrence at/after AFTER."))
+  (:documentation "First occurrence after AFTER, or at AFTER too when INCLUSIVE.
+Two MOMENTs compare by time. When AFTER or the occurrence is a DATE they compare
+by day: an occurrence on the day of AFTER counts only when INCLUSIVE."))
 
 (defgeneric previous-occurrence (schedule before &key inclusive)
-  (:documentation "Last occurrence at/before BEFORE."))
+  (:documentation "Last occurrence before BEFORE, or at BEFORE too when INCLUSIVE.
+Two MOMENTs compare by time. When BEFORE or the occurrence is a DATE they compare
+by day: an occurrence on the day of BEFORE counts only when INCLUSIVE."))
 
 (defgeneric schedule-origin (schedule)
   (:documentation "Earliest DATE this schedule can emit, or NIL."))
@@ -81,34 +81,49 @@ or a MOMENT. Unbounded walk signals UNBOUNDED-SCHEDULE."))
     (date x)
     (moment (moment-date x))))
 
-(defmethod next-occurrence ((s schedule) after &key inclusive)
-  (let ((from (%as-date after)))
-    (setf from (if inclusive from (date-from-rd (cl:1+ (date-rd from)))))
-    (map-occurrences (lambda (x) (return-from next-occurrence x))
-                     s :from from
-                       :to (date-from-rd (cl:+ (date-rd from) 400))
-                       :count 1)
-    nil))
+(defun %follows-p (x y inclusive)
+  "True when X is after Y, or at Y when INCLUSIVE: MOMENTs by time, else by day."
+  (multiple-value-bind (a b)
+      (if (and (momentp x) (momentp y))
+          (values x y)
+          (values (date-rd (%as-date x)) (date-rd (%as-date y))))
+    (if inclusive (>= a b) (> a b))))
 
-(defun %next-by-count (s after inclusive)
-  "First occurrence via MAP-OCCURRENCES :COUNT 1 and no :TO. Only for schedules
-whose walk ends by itself (rule COUNT / UNTIL, finite set, silence cap)."
-  (let ((from (%as-date after)))
-    (unless inclusive (setf from (date-from-rd (cl:1+ (date-rd from)))))
-    (map-occurrences (lambda (x) (return-from %next-by-count x))
-                     s :from from :count 1)
-    nil))
+(defmethod next-occurrence ((s schedule) after &key inclusive)
+  (let* ((day (%as-date after))
+         (next-day (date-from-rd (cl:1+ (date-rd day)))))
+    (flet ((answer (x)
+             (when (%follows-p x after inclusive)
+               (return-from next-occurrence x))))
+      ;; The day of a MOMENT can hold occurrences on both sides of it.
+      (when (momentp after)
+        (map-occurrences #'answer s :from day :to next-day))
+      (map-occurrences #'answer s
+                       :from (if (and inclusive (datep after)) day next-day)
+                       :count 1)
+      nil)))
 
 (defmethod previous-occurrence ((s schedule) before &key inclusive)
-  (let* ((last nil)
-         (origin (schedule-origin s))
-         (end (%as-date before))
-         (end* (if inclusive (date-from-rd (cl:1+ (date-rd end))) end))
-         (from (or origin (date-from-rd (cl:- (date-rd end*) 400)))))
-    (when (and origin (cl:< (date-rd end*) (date-rd origin)))
-      (return-from previous-occurrence nil))
-    (map-occurrences (lambda (x) (setf last x)) s :from from :to end*)
+  ;; From the origin, or back in growing windows for at most 400 years.
+  (let* ((origin (schedule-origin s))
+         (day (date-rd (%as-date before)))
+         (hi (if (or inclusive (momentp before)) (cl:1+ day) day))
+         (lowest (if origin (date-rd origin) (cl:- hi +gregorian-cycle-days+)))
+         (width (if origin (cl:- hi lowest) 400))
+         (last nil))
+    (loop while (and (null last) (cl:> hi lowest))
+          do (let ((lo (cl:max lowest (cl:- hi width))))
+               (map-occurrences (lambda (x)
+                                  (when (%follows-p before x inclusive)
+                                    (setf last x)))
+                                s :from (date-from-rd lo) :to (date-from-rd hi))
+               (setf hi lo
+                     width (cl:min (cl:* 2 width) 36524))))
     last))
+
+(defconstant +gregorian-cycle-days+ 146097
+  "400 Gregorian years = 4800 months = 20871 weeks. Every date-level rule
+repeats after INTERVAL cycles, so a rule silent that long never fires again.")
 
 (defun %ensure-bound (schedule to count until rec-count)
   (if (or to count until rec-count)
@@ -122,6 +137,34 @@ whose walk ends by itself (rule COUNT / UNTIL, finite set, silence cap)."
         (use-until (date)
           :report "Supply an exclusive TO date"
           (values date count)))))
+
+(defun %walk-occurrences (function schedule from to count step)
+  "Call FUNCTION with SCHEDULE's occurrences in [FROM, TO), at most COUNT.
+STEP is (RD TO-RD) → occurrences of the period that starts at RD, in order, and
+the RD where the next period starts. Without TO the walk ends at COUNT, or
+after +GREGORIAN-CYCLE-DAYS+ with no occurrence."
+  (multiple-value-bind (to count) (%ensure-bound schedule to count nil nil)
+    (let* ((from (or from (schedule-origin schedule)
+                     (error 'unbounded-schedule :schedule schedule
+                                                :message "this schedule needs :from")))
+           (from-rd (date-rd from))
+           (to-rd (and to (date-rd to)))
+           (last from-rd)
+           (n 0))
+      (loop with rd = from-rd
+            until (if to-rd
+                      (cl:>= rd to-rd)
+                      (cl:> rd (cl:+ last +gregorian-cycle-days+)))
+            do (multiple-value-bind (found next) (funcall step rd to-rd)
+                 (dolist (x found)
+                   (let ((x-rd (date-rd (occurrence-date x))))
+                     (when (and (cl:>= x-rd from-rd)
+                                (or (null to-rd) (cl:< x-rd to-rd)))
+                       (funcall function x)
+                       (setf last x-rd)
+                       (when (and count (cl:>= (cl:incf n) count))
+                         (return-from %walk-occurrences nil)))))
+                 (setf rd next))))))
 
 ;;; --- event-schedule (extension point) ------------------------------------
 
@@ -185,6 +228,12 @@ Islamic fajr/isha accept :angle."))
      (or (cdr (assoc weekday *weekday-names*))
          (error 'datetime-arithmetic-error
                 :message (format nil "unknown weekday ~s" weekday))))))
+
+(defun %first-day-of-week (locale)
+  "LOCALE's :FIRST-DAY-OF-WEEK. l10n-protocol owns that parameter; while nothing
+has registered it, weeks start on Monday (ISO 8601)."
+  (handler-case (locale-protocol:locale-parameter :first-day-of-week locale)
+    (locale-protocol:unknown-locale-parameter () :monday)))
 
 (defun week-start-rd (date wkst)
   (cl:- (date-rd date) (mod (cl:- (date-day-of-week date) wkst) 7)))
@@ -288,13 +337,22 @@ Islamic fajr/isha accept :angle."))
             for d = (make-date year month day)
             when (cl:= (date-day-of-week d) spec) collect d)))
 
+(defun %weekdays-in-year (year spec)
+  (if (consp spec)
+      (let ((d (nth-weekday-of-year year (cdr spec) (car spec))))
+        (when d (list d)))
+      (loop for rd from (date-rd (nth-weekday-of-year year spec 1))
+              below (gregorian-year-start-rd (cl:1+ year)) by 7
+            collect (date-from-rd rd))))
+
 (defun %apply-setpos (dates setpos)
   (if (null setpos)
       dates
-      (let* ((v (coerce dates 'vector)) (n (length v)))
-        (loop for p in setpos
-              for i = (if (cl:minusp p) (cl:+ n p) (cl:1- p))
-              when (and (cl:<= 0 i) (cl:< i n)) collect (aref v i)))))
+      (loop with n = (length dates)
+            for d in dates
+            for i from 1
+            when (or (member i setpos) (member (cl:- i n 1) setpos))
+              collect d)))
 
 (defun %filter-date (rec date)
   (let ((months (recurrence-months rec))
@@ -309,9 +367,13 @@ Islamic fajr/isha accept :angle."))
          (or (null wds)
              (some (lambda (spec)
                      (if (consp spec)
-                         (let ((nth (nth-weekday-of-month (date-year date)
-                                                          (date-month date)
-                                                          (cdr spec) (car spec))))
+                         (let ((nth (if (and (eq (recurrence-freq rec) :yearly)
+                                             (null months))
+                                        (nth-weekday-of-year (date-year date)
+                                                             (cdr spec) (car spec))
+                                        (nth-weekday-of-month (date-year date)
+                                                              (date-month date)
+                                                              (cdr spec) (car spec)))))
                            (and nth (value= nth date)))
                          (cl:= (date-day-of-week date) spec)))
                    wds))
@@ -360,56 +422,42 @@ Islamic fajr/isha accept :angle."))
       #'cl:< :key #'date-rd)
      (recurrence-setpos rec))))
 
-(defun %month-candidates (rec year month)
+(defun %period-dates (rec dates)
+  "The occurrences among DATES of one month or year: those the BY parts keep, in
+order, each once, then BYSETPOS."
+  (%apply-setpos
+   (sort (remove-duplicates (remove-if-not (lambda (d) (%filter-date rec d)) dates)
+                            :key #'date-rd)
+         #'cl:< :key #'date-rd)
+   (recurrence-setpos rec)))
+
+(defun %month-dates (rec year month)
   (let ((mdays (recurrence-monthdays rec))
         (wds (recurrence-weekdays rec))
         (start (recurrence-start rec)))
-    (%apply-setpos
-     (sort
-      (cond
-        ((and mdays wds)
-         (loop for spec in wds
-               append (remove-if-not
-                       (lambda (d)
-                         (some (lambda (md)
-                                 (let ((x (%month-day year month md)))
-                                   (and x (value= x d))))
-                               mdays))
-                       (%weekdays-in-month year month spec))))
-        (mdays
-         (loop for md in mdays
-               for d = (%month-day year month md)
-               when (and d (%filter-date rec d)) collect d))
-        (wds
-         (loop for spec in wds
-               append (remove-if-not (lambda (d) (%filter-date rec d))
-                                     (%weekdays-in-month year month spec))))
-        (t
-         (let ((d (and start (%month-day year month (date-day start)))))
-           (when (and d (%filter-date rec d)) (list d)))))
-      #'cl:< :key #'date-rd)
-     (recurrence-setpos rec))))
+    (if wds
+        (loop for spec in wds append (%weekdays-in-month year month spec))
+        (loop for md in (or mdays (and start (list (date-day start))))
+              for d = (%month-day year month md)
+              when d collect d))))
+
+(defun %month-candidates (rec year month)
+  (%period-dates rec (%month-dates rec year month)))
 
 (defun %year-candidates (rec year)
   (let ((months (recurrence-months rec))
         (wds (recurrence-weekdays rec))
         (start (recurrence-start rec)))
-    (%apply-setpos
-     (sort
-      (cond
-        ((and (null months) wds (some #'consp wds))
+    (%period-dates
+     rec
+     (if (and wds (null months))
          ;; YEARLY;BYDAY=2FR — 2nd Friday of the year (errata 3779).
-         (loop for spec in wds
-               for d = (if (consp spec)
-                           (nth-weekday-of-year year (cdr spec) (car spec))
-                           nil)
-               when (and d (%filter-date rec d)) collect d))
-        (t
-         (loop for month in (or months (and start (list (date-month start)))
-                                '(1 2 3 4 5 6 7 8 9 10 11 12))
-               append (%month-candidates rec year month))))
-      #'cl:< :key #'date-rd)
-     (recurrence-setpos rec))))
+         (loop for spec in wds append (%weekdays-in-year year spec))
+         (loop for month in (cond (months)
+                                  ((and start (null (recurrence-monthdays rec)))
+                                   (list (date-month start)))
+                                  (t '(1 2 3 4 5 6 7 8 9 10 11 12)))
+               append (%month-dates rec year month))))))
 
 (defmethod occurrence-p ((r recurrence) (date date))
   (and (%on-grid-p r date)
@@ -421,10 +469,6 @@ Islamic fajr/isha accept :angle."))
                  (:monthly (%month-candidates r (date-year date) (date-month date)))
                  (:yearly (%year-candidates r (date-year date))))))
          (some (lambda (d) (value= d date)) cands))))
-
-(defconstant +gregorian-cycle-days+ 146097
-  "400 Gregorian years = 4800 months = 20871 weeks. Every date-level rule
-repeats after INTERVAL cycles, so a rule silent that long never fires again.")
 
 (defun %walk-emit (fn rec date from-rd to-rd rule-left query-left)
   "COUNT on the rule is from START. Query COUNT is the window.
@@ -517,10 +561,6 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
                    until (done-p first-rd)
                    do (walk (%year-candidates r year))))))))))
 
-(defmethod next-occurrence ((r recurrence) after &key inclusive)
-  "Walks the rule itself: COUNT, UNTIL and INTERVAL end the search, not a fixed window."
-  (%next-by-count r after inclusive))
-
 ;;; constructors
 
 (defun %make-recurrence (freq &key (every 1) from until count weekdays
@@ -558,46 +598,55 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
     (t (error 'datetime-arithmetic-error
               :message (format nil "bad monthly :on ~s" on)))))
 
-(defun %parse-yearly-on (on start)
-  (labels ((one (clause)
+(defun %yearly-clauses (on start)
+  "The distinct clauses of a yearly :ON, each a list (month day weekday-spec)
+with NIL for a part left out."
+  (labels ((bad (x)
+             (error 'datetime-arithmetic-error
+                    :message (format nil "bad yearly :on ~s" x)))
+           (clause (x)
              (cond
-               ((annual-date-p clause)
-                (values (list (annual-date-month clause))
-                        (list (annual-date-day clause)) nil))
-               ((and (consp clause) (or (getf clause :month) (getf clause :day)
-                                        (getf clause :weekday)))
-                (values (let ((m (getf clause :month))) (and m (list m)))
-                        (let ((d (getf clause :day))) (and d (list d)))
-                        (let ((wd (getf clause :weekday)))
-                          (and wd (list (%weekday-spec
-                                         (if (getf clause :nth)
-                                             (list :weekday wd :nth (getf clause :nth))
-                                             wd)))))))
-               (t (error 'datetime-arithmetic-error
-                         :message (format nil "bad yearly :on ~s" clause))))))
+               ((annual-date-p x)
+                (list (annual-date-month x) (annual-date-day x) nil))
+               ((and (consp x) (keywordp (first x)))
+                (destructuring-bind (&key month day weekday nth &allow-other-keys) x
+                  (unless (or month day weekday) (bad x))
+                  (list month day
+                        (and weekday
+                             (%weekday-spec (if nth
+                                                (list :weekday weekday :nth nth)
+                                                weekday))))))
+               (t (bad x)))))
     (cond
       ((null on)
-       (if start (values (list (date-month start)) (list (date-day start)) nil)
-           (values nil nil nil)))
-      ((annual-date-p on) (one on))
-      ((and (consp on) (or (getf on :month) (getf on :day) (getf on :weekday)))
-       (one on))
-      ((and (consp on) (consp (car on)))
-       (let ((months '()) (mdays '()) (wds '()))
-         (dolist (c on)
-           (multiple-value-bind (m d w) (one c)
-             (setf months (append months m) mdays (append mdays d) wds (append wds w))))
-         (values months mdays wds)))
-      (t (error 'datetime-arithmetic-error
-                :message (format nil "bad yearly :on ~s" on))))))
+       (list (if start (list (date-month start) (date-day start) nil) (list nil nil nil))))
+      ((and (consp on) (not (keywordp (first on))))
+       (remove-duplicates (mapcar #'clause on) :test #'equal :from-end t))
+      (t (list (clause on))))))
+
+(defun %clause-product (clauses)
+  "The months, days and weekdays of one rule that means exactly CLAUSES, as three
+lists, or NIL: the clauses must be every combination of their values."
+  (let ((sets (loop for field in '(0 1 2)
+                    collect (remove-duplicates
+                             (mapcar (lambda (clause) (nth field clause)) clauses)
+                             :test #'equal :from-end t))))
+    (when (and (notany (lambda (set) (and (rest set) (member nil set))) sets)
+               (cl:= (length clauses) (reduce #'* sets :key #'length)))
+      (mapcar (lambda (set) (remove nil set)) sets))))
 
 (defun daily (&key (every 1) from until count on)
   (%make-recurrence :daily :every every :from from :until until :count count
                     :weekdays (and on (mapcar #'%weekday-spec (%as-list on)))))
 
-(defun weekly (&key (on :monday) (every 1) from until count (week-start :monday))
+(defun weekly (&key (on :monday) (every 1) from until count week-start locale)
+  "WEEK-START wins over LOCALE. With neither, weeks start on Monday (RFC 5545):
+a rule is stored data, so the current locale does not change it."
   (%make-recurrence :weekly :every every :from from :until until :count count
-                    :weekdays (%parse-weekly-on on) :week-start week-start))
+                    :weekdays (%parse-weekly-on on)
+                    :week-start (cond (week-start)
+                                      (locale (%first-day-of-week locale))
+                                      (t :monday))))
 
 (defun monthly (&key on (every 1) from until count setpos)
   (multiple-value-bind (mdays wds) (%parse-monthly-on on from)
@@ -605,9 +654,27 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
                       :monthdays mdays :weekdays wds :setpos setpos)))
 
 (defun yearly (&key on (every 1) from until count setpos)
-  (multiple-value-bind (months mdays wds) (%parse-yearly-on on from)
-    (%make-recurrence :yearly :every every :from from :until until :count count
-                      :months months :monthdays mdays :weekdays wds :setpos setpos)))
+  "ON is an ANNUAL-DATE, a clause (:month M :day D :weekday W :nth N), or a list
+of them. Clauses that no single rule can hold give a SCHEDULE-UNION of one rule
+each; COUNT, UNTIL and SETPOS belong to a single rule and signal there."
+  (let* ((clauses (%yearly-clauses on from))
+         (product (%clause-product clauses)))
+    (flet ((rule (months mdays wds)
+             (%make-recurrence :yearly :every every :from from :until until :count count
+                               :months months :monthdays mdays :weekdays wds
+                               :setpos setpos)))
+      (cond
+        (product (apply #'rule product))
+        ((or count until setpos)
+         (error 'datetime-arithmetic-error
+                :message (format nil "no single yearly rule holds :on ~s, so :count, ~
+                                      :until and :setpos do not apply; combine rules ~
+                                      with SCHEDULE-UNION"
+                                 on)))
+        (t (apply #'schedule-union
+                  (loop for clause in clauses
+                        collect (apply #'rule
+                                       (mapcar (lambda (x) (and x (list x))) clause)))))))))
 
 ;;; --- combinators / escape hatches ----------------------------------------
 
@@ -630,9 +697,6 @@ Values: remaining pair, stop, and DATE's RD when it is an occurrence."
                    (or (null to-rd) (cl:< rd to-rd)))
           (funcall function d) (cl:incf n)
           (when (and count (cl:>= n count)) (return)))))))
-(defmethod next-occurrence ((s date-set) after &key inclusive)
-  (%next-by-count s after inclusive))
-
 (defclass compound-schedule (schedule)
   ((include :initarg :include :reader compound-include :initform '())
    (exclude :initarg :exclude :reader compound-exclude :initform '())))
@@ -704,9 +768,6 @@ Values: number emitted, RD of the last one (or NIL)."
                   until (or (cl:>= n count*)
                             (cl:> lo (cl:+ last +gregorian-cycle-days+)))))))))
 
-(defmethod next-occurrence ((s compound-schedule) after &key inclusive)
-  (%next-by-count s after inclusive))
-
 (defclass predicate-schedule (schedule)
   ((test :initarg :test :reader predicate-schedule-test)
    (origin :initarg :origin :initform nil :reader schedule-origin))
@@ -720,24 +781,12 @@ Values: number emitted, RD of the last one (or NIL)."
   (and (funcall (predicate-schedule-test s) date) t))
 
 (defmethod map-occurrences (function (s predicate-schedule) &key from to count)
-  (multiple-value-bind (to* count*)
-      (%ensure-bound s to count nil nil)
-    (let* ((start (or from (schedule-origin s)))
-           (end to*)
-           (n 0))
-      (unless start
-        (error 'unbounded-schedule :schedule s
-               :message "predicate-schedule needs :from"))
-      (unless (or end count*)
-        (error 'unbounded-schedule :schedule s
-               :message "predicate-schedule needs :to or :count"))
-      (loop for rd from (date-rd start)
-            until (or (and end (cl:>= rd (date-rd end)))
-                      (and count* (cl:>= n count*))
-                      (and (null end) (cl:> rd (cl:+ (date-rd start) 800))))
-            for d = (date-from-rd rd)
-            when (funcall (predicate-schedule-test s) d)
-              do (funcall function d) (cl:incf n)))))
+  (let ((test (predicate-schedule-test s)))
+    (%walk-occurrences function s from to count
+                       (lambda (rd to-rd)
+                         (declare (ignore to-rd))
+                         (let ((d (date-from-rd rd)))
+                           (values (and (funcall test d) (list d)) (cl:1+ rd)))))))
 
 (defclass function-schedule (schedule)
   ((mapper :initarg :mapper :reader function-schedule-mapper)
@@ -755,17 +804,15 @@ Values: number emitted, RD of the last one (or NIL)."
             :key #'occurrence-date :test #'value=)))
 
 (defmethod map-occurrences (function (s function-schedule) &key from to count)
-  (multiple-value-bind (to* count*)
-      (%ensure-bound s to count nil nil)
-    (let* ((n 0)
-           (from* (or from (schedule-origin s)))
-           (end (or to* (and from* (date-from-rd (cl:+ (date-rd from*) 400))))))
-      (unless (and from* end)
-        (error 'unbounded-schedule :schedule s
-               :message "function-schedule needs :from and :to (or :count)"))
-      (dolist (x (funcall (function-schedule-mapper s) from* end))
-        (funcall function x) (cl:incf n)
-        (when (and count* (cl:>= n count*)) (return))))))
+  ;; Without TO the mapper is asked for successive, growing windows.
+  (let ((width 400))
+    (%walk-occurrences function s from to count
+                       (lambda (rd to-rd)
+                         (let ((hi (or to-rd (cl:+ rd width))))
+                           (setf width (cl:min (cl:* 2 width) 36524))
+                           (values (funcall (function-schedule-mapper s)
+                                            (date-from-rd rd) (date-from-rd hi))
+                                   hi))))))
 
 (defclass offset-schedule (schedule)
   ((basis :initarg :basis :reader offset-schedule-basis)
@@ -794,35 +841,24 @@ Values: number emitted, RD of the last one (or NIL)."
      :to (and to (date-from-rd (cl:- (date-rd to) d)))
      :count count)))
 
-(defmethod next-occurrence ((s offset-schedule) after &key inclusive)
-  (let* ((d (offset-schedule-days s))
-         (x (next-occurrence (offset-schedule-basis s)
-                             (date-from-rd (cl:- (date-rd (%as-date after)) d))
-                             :inclusive inclusive)))
-    (and x (date-from-rd (cl:+ (date-rd (occurrence-date x)) d)))))
-
 (defmethod occurrence-p ((ad annual-date) (date date))
   (and (cl:= (annual-date-month ad) (date-month date))
        (cl:= (annual-date-day ad) (date-day date))))
 
 (defmethod map-occurrences (function (ad annual-date) &key from to count)
-  (unless (or from to count)
-    (%ensure-bound ad to count nil nil))
-  (unless (or from to)
-    (error 'unbounded-schedule :schedule ad :message "annual-date needs :from or :to"))
-  (let ((y0 (if from (date-year from) (cl:1- (date-year to))))
-        (y1 (cond (to (date-year to))
-                  ;; Feb 29 can skip 8 years (2096 → 2104).
-                  (count (cl:+ (date-year from) (cl:* 8 count)))
-                  (t (cl:1+ (date-year from)))))
-        (n 0))
-    (loop for year from y0 to y1
-          for d = (ignore-errors (annual-date-in-year ad year :overflow :error))
-          when (and d
-                    (or (null from) (cl:>= (date-rd d) (date-rd from)))
-                    (or (null to) (cl:< (date-rd d) (date-rd to))))
-            do (funcall function d) (cl:incf n)
-               (when (and count (cl:>= n count)) (return)))))
+  (%walk-occurrences
+   function ad
+   ;; Only TO: from the start of the year before.
+   (or from (and to (make-date (cl:1- (date-year to)) 1 1)))
+   to count
+   (lambda (rd to-rd)
+     (declare (ignore to-rd))
+     (let ((year (date-year (date-from-rd rd)))
+           (month (annual-date-month ad))
+           (day (annual-date-day ad)))
+       (values (and (cl:<= day (days-in-gregorian-month year month))
+                    (list (make-date year month day)))
+               (gregorian-year-start-rd (cl:1+ year)))))))
 
 ;;; --- RFC 5545 RECUR ------------------------------------------------------
 

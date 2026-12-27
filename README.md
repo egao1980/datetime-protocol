@@ -1,13 +1,13 @@
 # datetime-protocol
 
-Lispy **CLOS** date/time protocol for [cl-stack](https://github.com/egao1980/cl-stack): instants, durations, periods, calendar dates, and time zones, with no hard dependencies in the core system.
+Lispy **CLOS** date/time protocol for [cl-stack](https://github.com/egao1980/cl-stack): instants, durations, periods, calendar dates, and time zones. The core depends only on [`locale-protocol`](https://github.com/egao1980/locale-protocol).
 
 | System | Nick | Role |
 |--------|------|------|
 | `datetime-protocol` | `stack-datetime` | `instant`/`duration`/`period`/`date`/`moment`/`zoned-moment`, chronology, clock, time zone, ISO 8601/RFC 3339/RFC 7231, `parse-time-range` |
 | `datetime-protocol/calendars` | — | Easter, Hebrew, Islamic, Solar Hijri (Persian), Ethiopian; solar and lunar astronomy; Chinese lunisolar; Jewish/Muslim sunrise–sunset ritual times |
 
-**Not here:** IANA zone data itself → [`cl-stack-tzdata`](https://github.com/egao1980/cl-stack-tzdata) (soft dependency, loaded automatically when present).
+**Not here:** IANA zone data itself → [`cl-stack-tzdata`](https://github.com/egao1980/cl-stack-tzdata) (soft dependency: a system that needs named zones lists it in `:depends-on`).
 
 ## Shape
 
@@ -48,7 +48,7 @@ Arithmetic is done through shadowed operators (`+ - < <= > >= = /= min max`) bac
 (with-fields (make-date 2024 2 29) :year 2023 :overflow :clamp)  ; => #<DATE 2023-02-28>
 ```
 
-Time zones work with just `+utc+`/fixed offsets out of the box; loading [`cl-stack-tzdata`](https://github.com/egao1980/cl-stack-tzdata) (autodetected via `asdf:find-system`) unlocks named IANA zones, DST gap/overlap resolution (`:on-gap`/`:on-overlap` `:earlier`/`:later`/`:strict`), and history-aware zone-id aliases.
+Time zones work with just `+utc+`/fixed offsets out of the box; loading [`cl-stack-tzdata`](https://github.com/egao1980/cl-stack-tzdata) unlocks named IANA zones, DST gap/overlap resolution (`:on-gap`/`:on-overlap` `:earlier`/`:later`/`:strict`), and history-aware zone-id aliases. Since 0.11.0 a lookup never loads it for you: put it in your `:depends-on` (`tzdata-available-p` tells whether it is loaded).
 
 ```lisp
 (asdf:load-system "cl-stack-tzdata")
@@ -73,7 +73,7 @@ A date counts when any part of it happened, so a DST gap at midnight does not re
 
 java.time and Python zoneinfo agree on the dates (every one a zone in TZDB 2026e left out: `data/tests/skipped-date-gold.sexp`, `java scripts/GenerateSkippedDateGold.java`, `uv run scripts/check_skipped_date_gold.py`). Neither has this question, and they differ in what they do with such a date: `LocalDate.atStartOfDay(zone)` and `ZonedDateTime.of` move to 31 December; a Python `datetime` keeps 30 December and moves only when converted to another zone and back.
 
-### Invalid Gregorian dates
+### Invalid fields
 
 Starting with 0.9.0, `make-date` signals `invalid-date` (a `datetime-arithmetic-error`) for a month outside 1–12 or a day outside that month. Its readers are `invalid-date-year`, `invalid-date-month` and `invalid-date-day`. To request the previous rollover behavior, invoke the `normalize-date` restart. For compatibility, month zero maps to January of the supplied year.
 
@@ -82,6 +82,8 @@ Starting with 0.9.0, `make-date` signals `invalid-date` (a `datetime-arithmetic-
                                (invoke-restart (find-restart 'normalize-date c)))))
   (make-date 2026 2 31))  ; => #<DATE 2026-03-03>
 ```
+
+Since 0.11.0 `make-time-of-day`, `make-annual-date`, `make-islamic-date` and `make-hebrew-date` check their fields too and signal `datetime-arithmetic-error`: no `(make-time-of-day 1 90)`, no 30 February.
 
 ## Calendars
 
@@ -160,15 +162,19 @@ Conversion / festival gold (CPython, dateutil, pyluach, Kuwaiti JDN, 内閣府, 
 
 Date-level `schedule` protocol: `occurrence-p`, `map-occurrences` (half-open `[from, to)`), `next-occurrence`, `previous-occurrence`. RFC 5545 RECUR is interchange (`parse-rrule` / `print-rrule`), not the DX. HOURLY / BYHOUR / BYYEARDAY / BYWEEKNO signal `unsupported-recurrence`. COUNT xor UNTIL. Malformed or out-of-range parts (COUNT / INTERVAL < 1, BYMONTH 13, BYMONTHDAY 0, bad dates, a repeated part) signal `datetime-parse-error`; repeated BY values count once. `FREQ=YEARLY;BYDAY=2FR` is the 2nd Friday of the **year** ([errata 3779](https://www.rfc-editor.org/errata/eid3779)).
 
-`next-occurrence` on a recurrence walks the rule to its COUNT / UNTIL (no fixed window); a rule silent for INTERVAL × 400 years returns NIL. `schedule-union` / `schedule-except` take `:count` without `:to`: dates merge in order, duplicates count once, excluded dates are skipped.
+`:count` without `:to` returns what was asked, and `next-occurrence` has no fixed window: a schedule ends at its own COUNT / UNTIL or after 400 years without an occurrence (× INTERVAL for a rule). Two `moment`s compare by time (the next sunrise after 14:00 is tomorrow's); with a `date` on either side the comparison is by day. `schedule-union` / `schedule-except` take `:count` without `:to`: dates merge in order, duplicates count once, excluded dates are skipped.
 
 ```lisp
 (weekly :on '(:monday :wednesday) :every 2 :from d0)
 (monthly :on '(:nth -1 :friday) :from d0 :count 12)
 (yearly :on '(:month 11 :weekday :thursday :nth 4))   ; Thanksgiving
+(yearly :on '((:month 1 :day 5) (:month 3 :day 20)))  ; 5 January and 20 March: a schedule-union
+(next-occurrence (make-annual-date 2 29) (make-date 2096 3 1))  ; => 2104-02-29
 (parse-rrule "FREQ=WEEKLY;BYDAY=MO,WE;INTERVAL=2" :from dtstart)
 (offset-schedule (event-schedule :computus :easter-western) -2)  ; Good Friday
 ```
+
+A list of `yearly` clauses that one rule cannot hold gives a `schedule-union`; `:count`, `:until` and `:setpos` signal there. RRULE dates are checked against python-dateutil (`data/tests/rrule-gold.sexp`, `uv run --no-project --with python-dateutil==2.9.0.post0 python -I scripts/generate_rrule_gold.py`).
 
 `event-schedule` is the extension point. Specialize it, or `register-event`.
 
@@ -185,10 +191,33 @@ Solar events yield `moment`s (standard zone of the location); polar night is ski
 
 ## Relative ranges
 
-`(parse-time-range string &key now zone)` → `(values interval remainder matched-p)`.
-English + ISO. `"yesterday evening, budget"` → `[20:00 yesterday, 21:00)` leftover `"budget"`.
+`(parse-time-range string &key now zone week-start locale)` → `(values interval remainder matched-p)`.
+English + ISO. `"yesterday evening, budget"` → `[17:00 yesterday, 21:00)` leftover `"budget"`.
+
+| Part of the day | Hours |
+|-----------------|-------|
+| morning | 05–12 |
+| midday, noon | 11–14 |
+| afternoon | 12–17 |
+| evening | 17–21 |
+| night | 21–05 the next day |
+| late-night | 00–05 |
+
 Month-only (`July`, `in July`) is a calendar-month span; a month after `now` rolls back a year.
 Bare `"may"` is not stolen from the verb — use `in May` / `last May`.
+
+### First day of the week
+
+`this week`, `last week` and `2 weeks ago` start on `:week-start`, else on the locale's first day of the week. `:locale` is a locale or a tag and defaults to the current locale (`locale-protocol`).
+
+```lisp
+(parse-time-range "last week" :week-start :sunday)
+(parse-time-range "last week" :locale "en-US")
+(weekly :on :tuesday :every 2 :locale "en-US")   ; WKST from the locale
+```
+
+- The value is the locale parameter `:first-day-of-week` (a weekday, `:sunday` or 7). [l10n-protocol](https://github.com/egao1980/l10n-protocol/issues/8) owns the name and the data; until something registers it, weeks start on Monday.
+- `weekly` without `:week-start` or `:locale` stays on Monday, the RFC 5545 default: a stored rule must not change with the machine's locale.
 
 ## License
 

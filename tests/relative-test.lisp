@@ -46,6 +46,45 @@
     (ok (interval-contains-p iv (%start (make-date 2026 9 14) +utc+)))
     (ng (interval-contains-p iv (%start (make-date 2026 9 21) +utc+)))))
 
+;;; --- #37: the locale supplies the first day of the week
+
+(defun %week-of (string &rest keys)
+  "The first day of the week STRING names, seen from Monday 2026-09-21."
+  (zoned-moment-date
+   (instant-in-zone (interval-start (apply #'parse-time-range string
+                                           :now (%now-sep-21) keys))
+                    +utc+)))
+
+(deftest week-start-from-the-locale
+  (let ((monday (make-date 2026 9 21))
+        (sunday (make-date 2026 9 20)))
+    (ok (value= monday (%week-of "this week" :locale "en-US"))
+        "no data for the locale: Monday")
+    (ok (value= sunday (%week-of "this week" :week-start :sunday)))
+    ;; Stands in for l10n-protocol, which owns the parameter (l10n-protocol#8).
+    (stack-locale:define-locale-parameter :first-day-of-week
+        :unicode-key "fw"
+      :parse (lambda (type) (if (string= type "sun") :sunday :monday))
+      :default :monday)
+    (let ((american (stack-locale:locale-with-parameters "en-US" :first-day-of-week :sunday)))
+      (ok (value= sunday (%week-of "this week" :locale american)))
+      (ok (value= (make-date 2026 9 13) (%week-of "last week" :locale american)))
+      (ok (value= (make-date 2026 9 13) (%week-of "1 week ago" :locale american)))
+      (ok (value= sunday (%week-of "this week" :locale "en-US-u-fw-sun")) "a tag string")
+      (ok (value= monday (%week-of "this week" :locale american :week-start :monday))
+          "the explicit parameter wins")
+      (stack-locale:with-locale american
+        (ok (value= sunday (%week-of "this week")) "current locale")
+        (ok (value= monday (%week-of "this week" :locale "de-DE"))))
+      (testing "weekly"
+        (flet ((rule (&rest keys)
+                 (print-rrule (apply #'weekly :on '(:tuesday :sunday) :every 2 keys))))
+          (ok (search "WKST=SU" (rule :locale american)))
+          (ng (search "WKST" (rule :locale american :week-start :monday)))
+          (stack-locale:with-locale american
+            (ng (search "WKST" (rule))
+                "a stored rule does not depend on the current locale")))))))
+
 (deftest relative-last-tuesday
   (multiple-value-bind (iv rest matched) (%range "last Tuesday")
     (ok matched)

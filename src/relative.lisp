@@ -54,8 +54,13 @@
   (make-interval (%date-start-instant (calendar-month-first-date cm) zone)
                  (%date-end-instant (calendar-month-last-date cm) zone)))
 
-(defun %iso-week-start (date)
-  (date- (date+ date 0) (days (cl:1- (date-day-of-week date)))))
+(defun %start-of-week (date week-start locale)
+  (date-from-rd
+   (week-start-rd date
+                  (weekday-number
+                   (or week-start
+                       (%first-day-of-week
+                        (or locale (locale-protocol:current-locale))))))))
 
 (defun %week-interval (week-start zone)
   (make-interval (%date-start-instant week-start zone)
@@ -140,7 +145,7 @@
                        (:conc-name %rm-))
   start end interval date part)
 
-(defun %match-from (tokens i today zone)
+(defun %match-from (tokens i today zone start-of-week)
   "Try to parse a time phrase starting at TOKENS[I].
    Returns (values match next-index) or NIL."
   (labels ((tok (k)
@@ -182,7 +187,7 @@
         ((and (%parse-int-token a)
               (member b '("week" "weeks") :test #'string=)
               (string= c "ago"))
-         (let ((start (%iso-week-start (date- today (weeks (%parse-int-token a))))))
+         (let ((start (funcall start-of-week (date- today (weeks (%parse-int-token a))))))
            (span i (cl:+ i 3) (%week-interval start zone) start)))
         ((and (%parse-int-token a)
               (member b '("month" "months") :test #'string=)
@@ -192,10 +197,10 @@
            (span i (cl:+ i 3) (%month-interval cm zone)
                  (calendar-month-first-date cm))))
         ((and (string= a "last") (member b '("week") :test #'string=))
-         (let ((start (%iso-week-start (date- today (weeks 1)))))
+         (let ((start (funcall start-of-week (date- today (weeks 1)))))
            (span i (cl:+ i 2) (%week-interval start zone) start)))
         ((and (string= a "this") (member b '("week") :test #'string=))
-         (let ((start (%iso-week-start today)))
+         (let ((start (funcall start-of-week today)))
            (span i (cl:+ i 2) (%week-interval start zone) start)))
         ((and (string= a "last") (member b '("month") :test #'string=))
          (let ((cm (plus (make-calendar-month (date-year today) (date-month today)) -1)))
@@ -250,11 +255,13 @@
           (format nil "~{~a~^ ~}" parts)
           ""))))
 
-(defun parse-time-range (string &key now zone)
+(defun parse-time-range (string &key now zone week-start locale)
   "Parse a natural-language time phrase in STRING.
    Returns (values interval remainder matched-p).
    INTERVAL is half-open [start, end) of INSTANTs in ZONE (default +UTC+).
    NOW defaults to (NOW). Unrecognized → (values nil STRING nil).
+   Weeks start on WEEK-START (:MONDAY or 1 … :SUNDAY or 7), by default the first
+   day of the week in LOCALE, a locale or tag, by default the current locale.
    A recognized month name is always a range, never leftover search text."
   (check-type string string)
   (let* ((zone (or zone +utc+))
@@ -267,7 +274,9 @@
          (part nil)
          (i 0))
     (loop while (cl:< i (length tokens))
-          do (multiple-value-bind (match next) (%match-from tokens i today zone)
+          do (multiple-value-bind (match next)
+                 (%match-from tokens i today zone
+                              (lambda (date) (%start-of-week date week-start locale)))
                (cond
                  (match
                   (setf interval (%rm-interval match)

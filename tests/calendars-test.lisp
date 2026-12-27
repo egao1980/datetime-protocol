@@ -90,6 +90,23 @@
     (ok (= 1 (islamic-date-month id)))
     (ok (= 1 (islamic-date-day id)))))
 
+;;; --- #44: constructors check their fields
+
+(deftest hebrew-and-islamic-dates-are-checked
+  (dolist (fields '((5786 15 99) (5786 0 1) (5786 1 0) (5786 1 31)
+                    (5786 13 1)))       ; 5786 is a regular year
+    (ok (signals (apply #'make-hebrew-date fields) 'datetime-arithmetic-error)
+        (format nil "Hebrew ~a" fields)))
+  (ok (make-hebrew-date 5784 13 29) "13th month of a leap year")
+  (dolist (fields '((1447 9 45) (1447 13 1) (1447 0 1) (1447 9 0) (1447 2 30)))
+    (ok (signals (apply #'make-islamic-date fields) 'datetime-arithmetic-error)
+        (format nil "Islamic ~a" fields)))
+  (testing "30 Dhu al-Hijjah in a leap year only"
+    (ok (islamic-leap-year-p 1445))
+    (ok (make-islamic-date 1445 12 30))
+    (ok (not (islamic-leap-year-p 1446)))
+    (ok (signals (make-islamic-date 1446 12 30) 'datetime-arithmetic-error))))
+
 ;;; --- Astronomy / Chinese (location-aware) --------------------------------
 
 (deftest japan-equinoxes-tokyo

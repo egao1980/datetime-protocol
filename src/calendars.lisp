@@ -103,6 +103,15 @@ so the conversion is exact)."
 (defun islamic-date-p (x) (typep x 'islamic-date))
 
 (defun make-islamic-date (year month day)
+  "A date of the tabular calendar. Fields outside it signal
+DATETIME-ARITHMETIC-ERROR."
+  (check-type year integer)
+  (check-type month integer)
+  (check-type day integer)
+  (unless (and (cl:<= 1 month 12)
+               (cl:<= 1 day (islamic-month-length year month)))
+    (error 'datetime-arithmetic-error
+           :message (format nil "no Islamic date ~d-~2,'0d-~2,'0d" year month day)))
   (make-instance 'islamic-date :year year :month month :day day))
 
 (defun islamic-date-to-rd (id)
@@ -323,6 +332,15 @@ above (13 = Elul; 6 = Adar-I only in a leap year, otherwise plain Adar)."
 (defun hebrew-date-p (x) (typep x 'hebrew-date))
 
 (defun make-hebrew-date (year month day)
+  "MONTH 1-12, 13 in a leap year (1 = Tishrei). Fields outside the calendar signal
+DATETIME-ARITHMETIC-ERROR."
+  (check-type year integer)
+  (check-type month integer)
+  (check-type day integer)
+  (unless (and (cl:<= 1 month (%hebrew-month-count year))
+               (cl:<= 1 day (%hebrew-month-length year month)))
+    (error 'datetime-arithmetic-error
+           :message (format nil "no Hebrew date ~d-~2,'0d-~2,'0d" year month day)))
   (make-instance 'hebrew-date :year year :month month :day day))
 
 (defun hebrew-date-to-rd (hd)
