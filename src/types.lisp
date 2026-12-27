@@ -140,6 +140,17 @@ nanoseconds since midnight."))
   (make-instance 'time-of-day :nanos-of-day nanos-of-day))
 
 (defun make-time-of-day (hour &optional (minute 0) (second 0) (nano 0))
+  "HOUR 0-23, MINUTE and SECOND 0-59, NANO below 1e9; anything else signals
+DATETIME-ARITHMETIC-ERROR."
+  (check-type hour integer)
+  (check-type minute integer)
+  (check-type second integer)
+  (check-type nano integer)
+  (unless (and (cl:<= 0 hour 23) (cl:<= 0 minute 59) (cl:<= 0 second 59)
+               (cl:< -1 nano +nanos-per-second+))
+    (error 'datetime-arithmetic-error
+           :message (format nil "no time of day ~d:~2,'0d:~2,'0d with ~d ns"
+                            hour minute second nano)))
   (time-of-day-from-nanos
    (cl:+ (cl:* (cl:+ (cl:* (cl:+ (cl:* hour 60) minute) 60) second) +nanos-per-second+) nano)))
 
@@ -256,6 +267,14 @@ fixed-date holiday. A SCHEDULE: 29 February occurs in leap years only."))
 (defun annual-date-p (x) (typep x 'annual-date))
 
 (defun make-annual-date (month day)
+  "MONTH/DAY of every year that has it (29 February included). A day no year has
+signals DATETIME-ARITHMETIC-ERROR."
+  (check-type month integer)
+  (check-type day integer)
+  (unless (and (cl:<= 1 month 12)
+               (cl:<= 1 day (days-in-gregorian-month 2000 month))) ; a leap year
+    (error 'datetime-arithmetic-error
+           :message (format nil "no year has month ~d day ~d" month day)))
   (make-instance 'annual-date :month month :day day))
 
 (defun annual-date-in-year (ad year &key (overflow :clamp))

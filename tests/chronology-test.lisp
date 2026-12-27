@@ -157,3 +157,20 @@
     (ok (= 100 (duration-seconds (interval-duration iv))))
     (ok (interval-overlaps-p iv (make-interval (make-instant 50) (make-instant 150))))
     (ng (interval-overlaps-p iv (make-interval (make-instant 100) (make-instant 150))))))
+
+;;; --- #44: constructors check their fields
+
+(deftest time-of-day-fields-are-checked
+  (dolist (fields '((1 90) (10 -30) (24) (-1) (0 60) (0 0 60) (0 0 -1)
+                    (0 0 0 1000000000) (0 0 0 -1)))
+    (ok (signals (apply #'make-time-of-day fields) 'datetime-arithmetic-error)
+        (format nil "~a" fields)))
+  (ok (= 23 (time-of-day-hour (make-time-of-day 23 59 59 999999999))))
+  (ok (signals (with-fields (make-time-of-day 10) :minute 60)
+               'datetime-arithmetic-error)))
+
+(deftest annual-date-fields-are-checked
+  (dolist (fields '((13 40) (0 1) (2 30) (4 31) (1 0)))
+    (ok (signals (apply #'make-annual-date fields) 'datetime-arithmetic-error)
+        (format nil "~a" fields)))
+  (ok (= 29 (annual-date-day (make-annual-date 2 29)))))
