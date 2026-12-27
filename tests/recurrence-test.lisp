@@ -492,6 +492,35 @@
         (ok (signals (yearly :on on :from d :setpos 1) 'datetime-arithmetic-error))))
     (ok (signals (yearly :on '(5 20) :from d) 'datetime-arithmetic-error))))
 
+;;; --- #47: RRULE dates against python-dateutil
+
+(defparameter *rrule-gold*
+  (with-open-file (in (asdf:system-relative-pathname "datetime-protocol"
+                                                     "data/tests/rrule-gold.sexp")
+                      :external-format :utf-8)
+    (let ((*read-eval* nil))
+      (read in))))
+
+(deftest rrule-dates-match-gold
+  (loop for (rule start . rows) in *rrule-gold*
+        for schedule = (parse-rrule rule :from (apply #'make-date start))
+        for expected = (mapcar (lambda (row) (apply #'make-date row)) rows)
+        do (ok (%dates= expected (occurrences schedule :count (length rows)))
+               (format nil "~a from ~a" rule start))
+           (ok (every (lambda (d) (occurrence-p schedule d)) expected)
+               (format nil "~a from ~a: occurrence-p" rule start))))
+
+(deftest rrule-plain-and-numbered-weekdays
+  ;; RFC 5545: the BYDAY list is a list of alternatives; each date comes once.
+  (ok (%dates= (list (%d 2026 1 5) (%d 2026 1 12) (%d 2026 1 19) (%d 2026 1 26)
+                     (%d 2026 1 30) (%d 2026 2 2))
+               (occurrences (parse-rrule "FREQ=MONTHLY;BYDAY=MO,2MO,-1FR"
+                                         :from (%d 2026 1 1))
+                            :count 6)))
+  (ok (%dates= (list (%d 2026 1 7) (%d 2026 1 9) (%d 2026 1 14))
+               (occurrences (parse-rrule "FREQ=YEARLY;BYDAY=WE,2FR" :from (%d 2026 1 1))
+                            :count 3))))
+
 ;;; --- #40: COUNT without TO ends at COUNT or a long silence
 
 (deftest count-without-to-is-honoured

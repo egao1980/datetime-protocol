@@ -331,13 +331,22 @@ Islamic fajr/isha accept :angle."))
             for d = (make-date year month day)
             when (cl:= (date-day-of-week d) spec) collect d)))
 
+(defun %weekdays-in-year (year spec)
+  (if (consp spec)
+      (let ((d (nth-weekday-of-year year (cdr spec) (car spec))))
+        (when d (list d)))
+      (loop for rd from (date-rd (nth-weekday-of-year year spec 1))
+              below (gregorian-year-start-rd (cl:1+ year)) by 7
+            collect (date-from-rd rd))))
+
 (defun %apply-setpos (dates setpos)
   (if (null setpos)
       dates
-      (let* ((v (coerce dates 'vector)) (n (length v)))
-        (loop for p in setpos
-              for i = (if (cl:minusp p) (cl:+ n p) (cl:1- p))
-              when (and (cl:<= 0 i) (cl:< i n)) collect (aref v i)))))
+      (loop with n = (length dates)
+            for d in dates
+            for i from 1
+            when (or (member i setpos) (member (cl:- i n 1) setpos))
+              collect d)))
 
 (defun %filter-date (rec date)
   (let ((months (recurrence-months rec))
@@ -352,9 +361,13 @@ Islamic fajr/isha accept :angle."))
          (or (null wds)
              (some (lambda (spec)
                      (if (consp spec)
-                         (let ((nth (nth-weekday-of-month (date-year date)
-                                                          (date-month date)
-                                                          (cdr spec) (car spec))))
+                         (let ((nth (if (and (eq (recurrence-freq rec) :yearly)
+                                             (null months))
+                                        (nth-weekday-of-year (date-year date)
+                                                             (cdr spec) (car spec))
+                                        (nth-weekday-of-month (date-year date)
+                                                              (date-month date)
+                                                              (cdr spec) (car spec)))))
                            (and nth (value= nth date)))
                          (cl:= (date-day-of-week date) spec)))
                    wds))
@@ -403,56 +416,42 @@ Islamic fajr/isha accept :angle."))
       #'cl:< :key #'date-rd)
      (recurrence-setpos rec))))
 
-(defun %month-candidates (rec year month)
+(defun %period-dates (rec dates)
+  "The occurrences among DATES of one month or year: those the BY parts keep, in
+order, each once, then BYSETPOS."
+  (%apply-setpos
+   (sort (remove-duplicates (remove-if-not (lambda (d) (%filter-date rec d)) dates)
+                            :key #'date-rd)
+         #'cl:< :key #'date-rd)
+   (recurrence-setpos rec)))
+
+(defun %month-dates (rec year month)
   (let ((mdays (recurrence-monthdays rec))
         (wds (recurrence-weekdays rec))
         (start (recurrence-start rec)))
-    (%apply-setpos
-     (sort
-      (cond
-        ((and mdays wds)
-         (loop for spec in wds
-               append (remove-if-not
-                       (lambda (d)
-                         (some (lambda (md)
-                                 (let ((x (%month-day year month md)))
-                                   (and x (value= x d))))
-                               mdays))
-                       (%weekdays-in-month year month spec))))
-        (mdays
-         (loop for md in mdays
-               for d = (%month-day year month md)
-               when (and d (%filter-date rec d)) collect d))
-        (wds
-         (loop for spec in wds
-               append (remove-if-not (lambda (d) (%filter-date rec d))
-                                     (%weekdays-in-month year month spec))))
-        (t
-         (let ((d (and start (%month-day year month (date-day start)))))
-           (when (and d (%filter-date rec d)) (list d)))))
-      #'cl:< :key #'date-rd)
-     (recurrence-setpos rec))))
+    (if wds
+        (loop for spec in wds append (%weekdays-in-month year month spec))
+        (loop for md in (or mdays (and start (list (date-day start))))
+              for d = (%month-day year month md)
+              when d collect d))))
+
+(defun %month-candidates (rec year month)
+  (%period-dates rec (%month-dates rec year month)))
 
 (defun %year-candidates (rec year)
   (let ((months (recurrence-months rec))
         (wds (recurrence-weekdays rec))
         (start (recurrence-start rec)))
-    (%apply-setpos
-     (sort
-      (cond
-        ((and (null months) wds (some #'consp wds))
+    (%period-dates
+     rec
+     (if (and wds (null months))
          ;; YEARLY;BYDAY=2FR — 2nd Friday of the year (errata 3779).
-         (loop for spec in wds
-               for d = (if (consp spec)
-                           (nth-weekday-of-year year (cdr spec) (car spec))
-                           nil)
-               when (and d (%filter-date rec d)) collect d))
-        (t
-         (loop for month in (or months (and start (list (date-month start)))
-                                '(1 2 3 4 5 6 7 8 9 10 11 12))
-               append (%month-candidates rec year month))))
-      #'cl:< :key #'date-rd)
-     (recurrence-setpos rec))))
+         (loop for spec in wds append (%weekdays-in-year year spec))
+         (loop for month in (cond (months)
+                                  ((and start (null (recurrence-monthdays rec)))
+                                   (list (date-month start)))
+                                  (t '(1 2 3 4 5 6 7 8 9 10 11 12)))
+               append (%month-dates rec year month))))))
 
 (defmethod occurrence-p ((r recurrence) (date date))
   (and (%on-grid-p r date)
