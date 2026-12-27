@@ -39,11 +39,11 @@ standard-zone RD moment or NIL (polar night / polar day)."))
 
 (defmethod previous-occurrence ((s solar-schedule) before &key inclusive)
   "Day by day: the default method would compute a whole window of events."
-  (let ((rd (date-rd (%as-date before))))
-    (unless inclusive (cl:decf rd))
-    (loop for i from rd above (cl:- rd +gregorian-cycle-days+)
-          for m = (%solar-moment s i)
-          when m return m)))
+  (loop with day = (date-rd (%as-date before))
+        for rd from day above (cl:- day +gregorian-cycle-days+)
+        for m = (%solar-moment s rd)
+        when (and m (%follows-p before m inclusive))
+          return m))
 
 (defclass yearly-event-schedule (schedule)
   ((compute :initarg :compute :reader yearly-event-compute))

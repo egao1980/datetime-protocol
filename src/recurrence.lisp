@@ -57,10 +57,14 @@ method must end by itself when nothing more comes (here: 400 silent years)."))
     (call-next-method)))
 
 (defgeneric next-occurrence (schedule after &key inclusive)
-  (:documentation "First occurrence at/after AFTER."))
+  (:documentation "First occurrence after AFTER, or at AFTER too when INCLUSIVE.
+Two MOMENTs compare by time. When AFTER or the occurrence is a DATE they compare
+by day: an occurrence on the day of AFTER counts only when INCLUSIVE."))
 
 (defgeneric previous-occurrence (schedule before &key inclusive)
-  (:documentation "Last occurrence at/before BEFORE."))
+  (:documentation "Last occurrence before BEFORE, or at BEFORE too when INCLUSIVE.
+Two MOMENTs compare by time. When BEFORE or the occurrence is a DATE they compare
+by day: an occurrence on the day of BEFORE counts only when INCLUSIVE."))
 
 (defgeneric schedule-origin (schedule)
   (:documentation "Earliest DATE this schedule can emit, or NIL."))
@@ -82,25 +86,42 @@ method must end by itself when nothing more comes (here: 400 silent years)."))
     (date x)
     (moment (moment-date x))))
 
+(defun %follows-p (x y inclusive)
+  "True when X is after Y, or at Y when INCLUSIVE: MOMENTs by time, else by day."
+  (multiple-value-bind (a b)
+      (if (and (momentp x) (momentp y))
+          (values x y)
+          (values (date-rd (%as-date x)) (date-rd (%as-date y))))
+    (if inclusive (>= a b) (> a b))))
+
 (defmethod next-occurrence ((s schedule) after &key inclusive)
-  (let ((from (%as-date after)))
-    (unless inclusive (setf from (date-from-rd (cl:1+ (date-rd from)))))
-    (map-occurrences (lambda (x) (return-from next-occurrence x))
-                     s :from from :count 1)
-    nil))
+  (let* ((day (%as-date after))
+         (next-day (date-from-rd (cl:1+ (date-rd day)))))
+    (flet ((answer (x)
+             (when (%follows-p x after inclusive)
+               (return-from next-occurrence x))))
+      ;; The day of a MOMENT can hold occurrences on both sides of it.
+      (when (momentp after)
+        (map-occurrences #'answer s :from day :to next-day))
+      (map-occurrences #'answer s
+                       :from (if (and inclusive (datep after)) day next-day)
+                       :count 1)
+      nil)))
 
 (defmethod previous-occurrence ((s schedule) before &key inclusive)
   ;; From the origin, or back in growing windows for at most 400 years.
   (let* ((origin (schedule-origin s))
          (day (date-rd (%as-date before)))
-         (hi (if inclusive (cl:1+ day) day))
+         (hi (if (or inclusive (momentp before)) (cl:1+ day) day))
          (lowest (if origin (date-rd origin) (cl:- hi +gregorian-cycle-days+)))
          (width (if origin (cl:- hi lowest) 400))
          (last nil))
     (loop while (and (null last) (cl:> hi lowest))
           do (let ((lo (cl:max lowest (cl:- hi width))))
-               (map-occurrences (lambda (x) (setf last x)) s
-                                :from (date-from-rd lo) :to (date-from-rd hi))
+               (map-occurrences (lambda (x)
+                                  (when (%follows-p before x inclusive)
+                                    (setf last x)))
+                                s :from (date-from-rd lo) :to (date-from-rd hi))
                (setf hi lo
                      width (cl:min (cl:* 2 width) 36524))))
     last))
@@ -792,13 +813,6 @@ Values: number emitted, RD of the last one (or NIL)."
      :from (and from (date-from-rd (cl:- (date-rd from) d)))
      :to (and to (date-from-rd (cl:- (date-rd to) d)))
      :count count)))
-
-(defmethod next-occurrence ((s offset-schedule) after &key inclusive)
-  (let* ((d (offset-schedule-days s))
-         (x (next-occurrence (offset-schedule-basis s)
-                             (date-from-rd (cl:- (date-rd (%as-date after)) d))
-                             :inclusive inclusive)))
-    (and x (date-from-rd (cl:+ (date-rd (occurrence-date x)) d)))))
 
 (defmethod occurrence-p ((ad annual-date) (date date))
   (and (cl:= (annual-date-month ad) (date-month date))

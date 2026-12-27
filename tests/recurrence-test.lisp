@@ -414,6 +414,38 @@
     (ok (null (occurrences pole :from (%d 2026 1 1) :count 3)))
     (ok (null (next-occurrence pole (%d 2026 1 1))))))
 
+;;; --- #41: a MOMENT argument keeps its time
+
+(deftest next-and-previous-from-a-moment
+  ;; Sunrise 2026-01-01T06:34:05 in Jerusalem.
+  (let* ((day (%d 2026 1 1))
+         (one (make-moment day (make-time-of-day 1)))
+         (two-pm (make-moment day (make-time-of-day 14)))
+         (rise (event-schedule +jerusalem+ :sunrise))
+         (today (next-occurrence rise day :inclusive t))
+         (tomorrow (next-occurrence rise day))
+         (yesterday (previous-occurrence rise day)))
+    (flet ((check (schedule)
+             (ok (value= today (next-occurrence schedule one)))
+             (ok (value= tomorrow (next-occurrence schedule two-pm :inclusive t)))
+             (ok (value= today (previous-occurrence schedule two-pm)))
+             (ok (value= yesterday (previous-occurrence schedule one :inclusive t)))
+             (ok (value= tomorrow (next-occurrence schedule today)) "strictly after")
+             (ok (value= today (next-occurrence schedule today :inclusive t)))
+             (ok (value= yesterday (previous-occurrence schedule today)))
+             (ok (value= today (previous-occurrence schedule today :inclusive t)))))
+      (testing "solar" (check rise))
+      (testing "function-schedule of moments"
+        (check (function-schedule
+                (lambda (from to) (occurrences rise :from from :to to)))))
+      (testing "union" (check (schedule-union rise))))
+    (testing "DATE occurrences keep the day rule"
+      (let ((s (daily :from (%d 2025 1 1))))
+        (ok (value= (%d 2026 1 2) (next-occurrence s one)))
+        (ok (value= day (next-occurrence s two-pm :inclusive t)))
+        (ok (value= (%d 2025 12 31) (previous-occurrence s two-pm)))
+        (ok (value= day (previous-occurrence s one :inclusive t)))))))
+
 ;;; --- #40: COUNT without TO ends at COUNT or a long silence
 
 (deftest count-without-to-is-honoured
